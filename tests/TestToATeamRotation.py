@@ -126,11 +126,79 @@ class TestToATeamRotation(unittest.TestCase):
 
     def test_shorekeeper_skill_and_forte_before_liberation(self):
         char = self.select(2)
+        char.is_mouse_forte_full.side_effect = [True, False]
+        char.liberation_available.return_value = True
+        char.click_liberation.return_value = True
+        self.task.get_current_con.return_value = 0.83
         self.profile.perform(char)
         calls = [c[0] for c in char.method_calls]
-        self.assertLess(calls.index('click_resonance'), calls.index('heavy_click_forte'))
-        self.assertLess(calls.index('heavy_click_forte'), calls.index('click_liberation'))
+        self.assertLess(calls.index('click_resonance'), calls.index('is_mouse_forte_full'))
+        self.assertLess(calls.index('is_mouse_forte_full'), calls.index('click_liberation'))
+        self.task.mouse_down.assert_called_once()
+        self.task.mouse_up.assert_called_once()
         char.click_echo.assert_not_called()
+
+    def test_shorekeeper_defers_liberation_until_near_handoff(self):
+        char = self.select(2)
+        char.resonance_available.return_value = False
+        char.is_mouse_forte_full.return_value = False
+        char.is_forte_full.return_value = False
+        char.liberation_available.return_value = True
+        char.click_liberation.return_value = True
+        self.profile.sk_forte_attempted = True
+        self.task.get_current_con.return_value = 0.61
+        self.profile._shorekeeper_step(char)
+        char.click_liberation.assert_not_called()
+        self.task.get_current_con.return_value = 0.86
+        self.profile._shorekeeper_step(char)
+        char.click_liberation.assert_called_once_with(click_f=False)
+        self.assertTrue(self.profile.liberation_seen)
+        self.assertIsNotNone(self.profile.sk_liberation_at)
+
+    def test_shorekeeper_unknown_forte_falls_back_to_plunge(self):
+        char = self.select(2)
+        char.is_mouse_forte_full.return_value = False
+        char.is_forte_full.return_value = False
+        self.profile.sk_basic_since_forte = 2.2
+        self.profile._shorekeeper_forte(char)
+        self.task.jump.assert_called_once_with(after_sleep=0.2)
+        char.click.assert_called_once()
+        self.task.mouse_down.assert_not_called()
+        self.assertTrue(self.profile.sk_forte_attempted)
+        self.assertEqual(self.profile.sk_basic_since_forte, 0)
+
+    def test_shorekeeper_heavy_releases_input_on_error(self):
+        char = self.select(2)
+        char.is_mouse_forte_full.return_value = True
+        char.sleep.side_effect = RotationIncomplete('interrupted')
+        with self.assertRaises(RotationIncomplete):
+            self.profile._shorekeeper_forte(char)
+        self.task.mouse_up.assert_called_once()
+
+    def test_shorekeeper_continues_past_six_steps_while_progressing(self):
+        char = self.completed(2)
+        # Reproduce the run's six observed readings, followed by progress.
+        self.task.get_current_con.side_effect = [
+            .61, .65, .69, .79, .82, .86, .90, .94, .97, 1, 1, 1, 1]
+        self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile._recover.call_count, 9)
+        char.click_echo.assert_called_once_with(time_out=0)
+
+    def test_shorekeeper_stalled_concerto_stops_without_outro(self):
+        char = self.completed(2)
+        self.task.get_current_con.return_value = .86
+        with self.assertRaisesRegex(RotationIncomplete, 'stalled at 86%'):
+            self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile._recover.call_count, self.profile.SK_MAX_STALLED_STEPS)
+        char.click_echo.assert_not_called()
+
+    def test_shorekeeper_hard_field_time_limit(self):
+        char = self.completed(2)
+        self.task.get_current_con.return_value = .86
+        self.profile.field_started_monotonic -= self.profile.SK_MAX_FIELD_SECONDS + 1
+        with self.assertRaisesRegex(RotationIncomplete, 'field-time limit'):
+            self.profile.prepare_handoff(char)
+        self.profile._recover.assert_not_called()
 
 
 if __name__ == '__main__':

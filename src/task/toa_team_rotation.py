@@ -22,15 +22,26 @@ def matching_team(chars):
 
 class AugustaTeamRotation:
     MAX_RECOVERY_STEPS = 6
+    # S0 / Variation R5 preview. These are calibration bounds, not
+    # assumptions about the game's exact Concerto gain per hit.
+    SK_LIBERATION_CON = 0.80
+    SK_MAX_RECOVERY_STEPS = 18
+    SK_MAX_STALLED_STEPS = 6
+    SK_MAX_FIELD_SECONDS = 25
+    SK_PROGRESS = 0.02
 
     def __init__(self, task):
         self.task = task
         self.field_started = 0
+        self.field_started_monotonic = time.monotonic()
         self.actor = None
         self.liberation_seen = False
         self.iuno_heavy_seen = False
         self.augusta_burst_seen = False
         self.echo_requested = False
+        self.sk_forte_attempted = False
+        self.sk_basic_since_forte = 0.0
+        self.sk_liberation_at = None
 
     def next_target(self, current, has_intro):
         if not has_intro or not matching_team(self.task.chars):
@@ -70,17 +81,32 @@ class AugustaTeamRotation:
         self._guard(char)
         self.actor = char
         self.field_started = time.time()
+        self.field_started_monotonic = time.monotonic()
         self.liberation_seen = False
         self.iuno_heavy_seen = False
         self.augusta_burst_seen = False
         self.echo_requested = False
+        self.sk_forte_attempted = False
+        self.sk_basic_since_forte = 0.0
         self.task.log_info(f'Tower rotation preview: {char.name} field entry intro={char.has_intro}')
         if char.name == 'ShoreKeeper':
-            # Variation R5 benefits from a skill cast, then Forte and
-            # Liberation. Delay the Fallacy echo to the actual handoff.
+            # Build Data/Concerto before summoning the 30s S0 Stellarealm.
+            # A return Intro is not proof of Discernment; log the timing
+            # separately without claiming the field is still present.
+            if self.sk_liberation_at is not None:
+                elapsed = time.monotonic() - self.sk_liberation_at
+                self.task.log_info(
+                    f'Tower rotation preview: Shorekeeper return intro={char.has_intro}, '
+                    f'{elapsed:.1f}s wall time since previous Liberation input '
+                    '(Discernment not visually verified)')
+            self.sk_liberation_at = None
             char.last_perform = self.field_started
-            char.wait_intro()
-            char.continues_normal_attack(1.0)
+            char.wait_intro(click=False)
+            self._shorekeeper_basics(char, 1.2 if char.has_intro else 1.8)
+            self._guard(char)
+            if char.resonance_available():
+                char.click_resonance(time_out=0.8, send_click=False)
+            self._shorekeeper_basics(char, 0.9)
             self._shorekeeper_step(char)
             char.switch_next_char()
         elif char.name == 'Iuno':
@@ -97,20 +123,75 @@ class AugustaTeamRotation:
             # calibration until distinct chain/burst HUD stages are validated.
             char.perform()
 
+    def _shorekeeper_basics(self, char, duration):
+        self._guard(char)
+        char.continues_normal_attack(duration, until_con_full=False)
+        self.sk_basic_since_forte += duration
+
+    def _shorekeeper_forte(self, char):
+        """Use a short held attack on a full marker, or a bounded plunge.
+
+        The generic white-gauge reader is an additional hint, not a
+        calibrated Shorekeeper Data counter. Never hold indefinitely when
+        Data is unknown (that could enter Unbound Form).
+        """
+        self._guard(char)
+        mouse_full = bool(char.is_mouse_forte_full())
+        gauge_full = bool(char.is_forte_full()) if not mouse_full else False
+        if mouse_full or gauge_full:
+            check = char.is_mouse_forte_full if mouse_full else char.is_forte_full
+            self.task.mouse_down()
+            try:
+                char.sleep(0.45)
+            finally:
+                self.task.mouse_up()
+            char.sleep(0.15)
+            self._guard(char)
+            self.task.log_info(
+                'Tower rotation preview: Shorekeeper Forte heavy requested, '
+                f'marker={"mouse" if mouse_full else "gauge"}, '
+                f'marker_cleared={not bool(check())} (hit not verified)')
+        elif self.sk_basic_since_forte >= 2.0:
+            # A mid-air attack can consume full Data too; when not full
+            # it helps build Data without risking a long Unbound hold.
+            self.task.jump(after_sleep=0.2)
+            char.click()
+            char.sleep(0.35)
+            self.task.log_info(
+                'Tower rotation preview: Shorekeeper Forte marker unavailable; '
+                'jump/plunge requested (consumption not verified)')
+        else:
+            return
+        self.sk_forte_attempted = True
+        self.sk_basic_since_forte = 0.0
+
     def _shorekeeper_step(self, char):
         self._guard(char)
+        # After Liberation, avoid padding the field with unnecessary hits.
+        if self.liberation_seen and self._observe_con(char) == 1:
+            return
         if char.resonance_available():
-            char.click_resonance(time_out=0.8)
-        if char.is_mouse_forte_full():
-            char.heavy_click_forte(char.is_mouse_forte_full)
-        if not self.liberation_seen and char.liberation_available():
+            char.click_resonance(time_out=0.8, send_click=False)
+        self._shorekeeper_forte(char)
+        con = self._observe_con(char)
+        # R can itself generate Concerto, so don't require 100% before R.
+        # Reserve it until near handoff, after a Forte attempt.
+        if (not self.liberation_seen and self.sk_forte_attempted
+                and con >= self.SK_LIBERATION_CON and char.liberation_available()):
+            self.task.log_info(
+                f'Tower rotation preview: Shorekeeper late Liberation requested at concerto={con:.0%}')
+            started = time.monotonic()
             self.liberation_seen = bool(char.click_liberation(click_f=False))
+            if self.liberation_seen:
+                self.sk_liberation_at = started
         self._observe_actions(char)
 
     def _recover(self, char):
         self._guard(char)
         if char.name == 'ShoreKeeper':
+            self._shorekeeper_basics(char, 0.85)
             self._shorekeeper_step(char)
+            return
         elif char.name == 'Iuno':
             # Do not consume an unready Liberation or assume signature energy.
             if not self.iuno_heavy_seen:
@@ -138,7 +219,13 @@ class AugustaTeamRotation:
         if char is not self.actor:
             raise RotationIncomplete('switch request from unexpected character')
         self._observe_actions(char)
-        for step in range(self.MAX_RECOVERY_STEPS + 1):
+        shorekeeper = char.name == 'ShoreKeeper'
+        max_steps = self.SK_MAX_RECOVERY_STEPS if shorekeeper else self.MAX_RECOVERY_STEPS
+        best_con = -1.0
+        stalled = 0
+        had_liberation = self.liberation_seen
+        stop_reason = 'bounded recovery exhausted'
+        for step in range(max_steps + 1):
             con = self._observe_con(char)
             # Augusta's held Liberation consumes Majesty, NOT energy. A
             # regular Liberation is useful for damage/Ascendancy, but never
@@ -164,14 +251,30 @@ class AugustaTeamRotation:
                     f'augusta_burst_hud={self.augusta_burst_seen}, '
                     f'next={self.next_target(char, True).name}')
                 return
-            if step == self.MAX_RECOVERY_STEPS:
+            if step == max_steps:
                 break
+            if shorekeeper:
+                # A progressing ring should not be stopped just because
+                # six recovery rounds elapsed. Still fail safely on a
+                # genuinely stalled gauge or a hard time/step limit.
+                if con - best_con >= self.SK_PROGRESS or self.liberation_seen != had_liberation:
+                    stalled = 0
+                    best_con = max(best_con, con)
+                else:
+                    stalled += 1
+                had_liberation = self.liberation_seen
+                if stalled >= self.SK_MAX_STALLED_STEPS:
+                    stop_reason = f'Concerto/Liberation stalled at {con:.0%}'
+                    break
+                if time.monotonic() - self.field_started_monotonic >= self.SK_MAX_FIELD_SECONDS:
+                    stop_reason = f'field-time limit reached at {con:.0%} Concerto'
+                    break
             self.task.log_info(
-                f'Tower rotation preview: {char.name} recovery {step + 1}/{self.MAX_RECOVERY_STEPS}, '
+                f'Tower rotation preview: {char.name} recovery {step + 1}/{max_steps}, '
                 f'concerto={con:.0%}, liberation_marker={self.liberation_seen}, '
                 f'iuno_heavy_marker={self.iuno_heavy_seen}, '
                 f'augusta_burst_hud={self.augusta_burst_seen}')
             self._recover(char)
         raise RotationIncomplete(
-            f'{char.name}: handoff requirements not observed after bounded recovery; '
+            f'{char.name}: handoff requirements not observed ({stop_reason}); '
             'no premature switch made')
