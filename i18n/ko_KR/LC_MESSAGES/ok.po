@@ -2261,8 +2261,8 @@ msgstr "매일 임무를 시작할 때마다 출석 등 이벤트 선물을 확�
 msgid "Tower of Adversity (Assisted)"
 msgstr "역경의 탑 (보조 모드)"
 
-msgid "Preview only: select the floor and team manually. Challenge automation is not implemented yet."
-msgstr "미리보기 전용: 층과 파티를 직접 선택하세요. 도전 자동화는 아직 구현되지 않았습니다."
+msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Results and retries are not automated yet."
+msgstr "층과 파티를 직접 선택하고 역경의 탑 전투 구역에 입장한 다음 시작 안내 근처에서 이 작업을 실행하세요. 결과 확인과 재도전은 아직 자동화되지 않았습니다."
 
 msgid "Endgame Activities"
 msgstr "엔드게임 콘텐츠"

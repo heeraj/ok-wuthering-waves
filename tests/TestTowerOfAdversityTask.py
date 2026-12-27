@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from config import config
 from src.scene.WWScene import WWScene
-from src.task.BaseCombatTask import BaseCombatTask
+from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInCombatException
 from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.TowerOfAdversityTask import ToAScreen, TowerOfAdversityTask
 from src.task.WWOneTimeTask import WWOneTimeTask
@@ -165,28 +165,261 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.mock_screen()
         self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.UNKNOWN)
 
-    def test_preview_does_not_send_game_input(self):
-        self.mock_screen(features=('abyss_tower_start_marker',), party=True, prompt=True)
+    def mock_run(self, states=(ToAScreen.TOWER_ARENA_READY,) * 3, started=True, timer=180):
         self.task.next_frame = Mock()
-        self.task.restart_combat_in_abyss = Mock()
-        self.task.combat_once = Mock()
-        self.task.middle_click = Mock()
-        self.task.send_key_down = Mock()
-        self.task.send_key_up = Mock()
+        self.task.recognize_challenge_screen = Mock(side_effect=states)
         self.task.log_info = Mock()
         self.task.click = Mock()
         self.task.send_key = Mock()
+        self.task.load_chars = Mock(return_value=True)
+        self.task.get_current_char = Mock(return_value=Mock())
+        self.task._wait_for_challenge_start = Mock(return_value=started)
+        self.task._read_active_timer = Mock(return_value=timer)
+        self.task.force_abyss_combat = Mock()
+        self.task._run_tower_combat = Mock()
+        self.task.reset_combat_state = Mock()
+        self.task.restart_combat_in_abyss = Mock()
+        self.task.combat_once = Mock()
+        self.task.revive_action = Mock()
+
+    def test_unverified_screens_never_activate_or_start(self):
+        for screen in ToAScreen:
+            if screen == ToAScreen.TOWER_ARENA_READY:
+                continue
+            with self.subTest(screen=screen):
+                self.mock_run(states=(screen,))
+                with patch.object(WWOneTimeTask, 'run') as startup:
+                    self.task.run()
+                startup.assert_not_called()
+                self.task.send_key.assert_not_called()
+                self.task.click.assert_not_called()
+                self.task._run_tower_combat.assert_not_called()
+                self.task.reset_combat_state.assert_not_called()
+                self.assertIn('No game actions were taken', self.task.log_info.call_args.args[0])
+
+    def test_confirmed_arena_starts_once_and_uses_saved_options(self):
+        self.mock_run()
+        self.task.config['Use Liberation'] = False
+
+        def combat():
+            self.assertTrue(self.task._toa_combat_active)
+            self.assertFalse(self.task.use_liberation)
+            self.assertGreater(self.task._toa_deadline, 0)
+        self.task._run_tower_combat.side_effect = combat
         with patch.object(WWOneTimeTask, 'run') as startup:
             self.task.run()
-        startup.assert_not_called()
-        self.task.next_frame.assert_called_once_with()
-        for method in ('click', 'send_key', 'send_key_down', 'send_key_up',
-                       'middle_click', 'restart_combat_in_abyss', 'combat_once'):
-            getattr(self.task, method).assert_not_called()
-        self.task.log_info.assert_called_once()
-        self.assertIn('tower arena ready', self.task.log_info.call_args.args[0])
-        self.assertIn('No game actions were taken', self.task.log_info.call_args.args[0])
-        self.assertTrue(self.task.log_info.call_args.kwargs['notify'])
+        startup.assert_called_once()
+        self.task.send_key.assert_called_once_with('f')
+        self.task._wait_for_challenge_start.assert_called_once_with(True)
+        self.task.force_abyss_combat.assert_called_once_with()
+        self.task._run_tower_combat.assert_called_once_with()
+        self.assertEqual(self.task.load_chars.call_count, 2)
+        self.task.restart_combat_in_abyss.assert_not_called()
+        self.task.combat_once.assert_not_called()
+        self.task.revive_action.assert_not_called()
+        self.task.click.assert_not_called()
+        self.assertFalse(self.task._toa_combat_active)
+        self.assertTrue(self.task.use_liberation)
+        self.task.reset_combat_state.assert_called_once_with('Tower assisted attempt ended')
+        self.assertIn('not been verified', self.task.log_info.call_args.args[0])
+
+    def test_manual_start_waits_without_pressing_f(self):
+        self.mock_run()
+        self.task.config['Automatically Start Challenge'] = False
+        with patch.object(WWOneTimeTask, 'run'):
+            self.task.run()
+        self.task.send_key.assert_not_called()
+        self.task._wait_for_challenge_start.assert_called_once_with(False)
+        self.task._run_tower_combat.assert_called_once()
+
+    def test_start_timeout_never_arms_combat_or_retries(self):
+        for auto in (True, False):
+            with self.subTest(auto=auto):
+                self.mock_run(started=False)
+                self.task.config['Automatically Start Challenge'] = auto
+                with patch.object(WWOneTimeTask, 'run'):
+                    self.task.run()
+                self.assertEqual(self.task.send_key.call_count, int(auto))
+                self.task.force_abyss_combat.assert_not_called()
+                self.task._run_tower_combat.assert_not_called()
+                self.task.restart_combat_in_abyss.assert_not_called()
+                self.task.reset_combat_state.assert_called_once()
+
+    def test_rechecks_arena_after_startup_and_team_load(self):
+        ready = ToAScreen.TOWER_ARENA_READY
+        for states in ((ready, ToAScreen.UNKNOWN), (ready, ready, ToAScreen.UNKNOWN)):
+            with self.subTest(states=states):
+                self.mock_run(states=states)
+                with patch.object(WWOneTimeTask, 'run'):
+                    self.task.run()
+                self.task.send_key.assert_not_called()
+                self.task._run_tower_combat.assert_not_called()
+
+    def test_team_loading_failure_stops_before_f(self):
+        self.mock_run()
+        self.task.load_chars.return_value = False
+        with patch.object(WWOneTimeTask, 'run'):
+            self.task.run()
+        self.task.send_key.assert_not_called()
+        self.task.force_abyss_combat.assert_not_called()
+
+    def test_missing_active_character_stops_before_f(self):
+        self.mock_run()
+        self.task.get_current_char.return_value = None
+        with patch.object(WWOneTimeTask, 'run'):
+            self.task.run()
+        self.task.send_key.assert_not_called()
+
+    def test_timer_lost_after_confirmation_does_not_arm_combat(self):
+        self.mock_run(timer=None)
+        with patch.object(WWOneTimeTask, 'run'):
+            self.task.run()
+        self.task.force_abyss_combat.assert_not_called()
+        self.task._run_tower_combat.assert_not_called()
+
+    def test_combat_interruption_cleans_state_and_does_not_retry(self):
+        for error in (CharDeadException('dead'), NotInCombatException('lost'), RuntimeError('unexpected')):
+            with self.subTest(error=error):
+                self.mock_run()
+                self.task._run_tower_combat.side_effect = error
+                self.task.config['Use Liberation'] = False
+                with patch.object(WWOneTimeTask, 'run'):
+                    if isinstance(error, RuntimeError):
+                        with self.assertRaises(RuntimeError):
+                            self.task.run()
+                    else:
+                        self.task.run()
+                self.assertFalse(self.task._toa_combat_active)
+                self.assertEqual(self.task._toa_deadline, 0)
+                self.assertTrue(self.task.use_liberation)
+                self.task.reset_combat_state.assert_called_once()
+                self.task.restart_combat_in_abyss.assert_not_called()
+                self.task.revive_action.assert_not_called()
+
+    def test_wait_for_start_accepts_timer_only_in_verified_transition(self):
+        ready = ToAScreen.TOWER_ARENA_READY
+        timer = ToAScreen.TIMED_CHALLENGE_UNVERIFIED
+        for states, world, expected in [
+            ((ready, timer), (False, False), True),
+            ((ready, ToAScreen.TEAM_SCREEN_UNVERIFIED, timer), (False, False, False), False),
+            ((ready, timer), (False, True), False),
+            ((ready, ready), (False, False), False),
+        ]:
+            with self.subTest(states=states, world=world):
+                self.task.recognize_challenge_screen = Mock(side_effect=states)
+                self.task._world_visible = Mock(side_effect=world)
+
+                def wait(predicate, **kwargs):
+                    for _ in states:
+                        if predicate():
+                            return True
+                    return False
+                self.task.wait_until = Mock(side_effect=wait)
+                self.assertEqual(self.task._wait_for_challenge_start(True), expected)
+                self.assertEqual(self.task.wait_until.call_args.kwargs['time_out'], self.task.START_TIMEOUT)
+
+    def test_wait_for_start_aborts_after_extended_unknown_gap(self):
+        self.task.recognize_challenge_screen = Mock(return_value=ToAScreen.UNKNOWN)
+        self.task._world_visible = Mock(return_value=False)
+        self.task.wait_until = Mock(side_effect=lambda predicate, **kwargs: predicate())
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', side_effect=(100, 104)):
+            self.assertFalse(self.task._wait_for_challenge_start(False))
+        self.assertEqual(self.task.wait_until.call_args.kwargs['time_out'], self.task.MANUAL_START_TIMEOUT)
+
+    def mock_active_combat(self, remaining=120):
+        self.task._toa_combat_active = True
+        self.task._in_combat = True
+        self.task._toa_deadline = 500
+        self.task._toa_last_timer_seen = 100
+        self.task.in_liberation = False
+        self.task._world_visible = Mock(return_value=False)
+        self.task.find_one = Mock(return_value=None)
+        self.task.in_team = Mock(return_value=(True, 1, 3))
+        self.task.get_abyss_remaining_time = Mock(return_value=remaining)
+        self.task.reset_to_false = Mock(return_value=False)
+        self.task.scene = self.scene
+
+    def test_timer_guard_uses_real_timer_not_forced_combat_flag(self):
+        self.mock_active_combat(remaining=120)
+        self.task._abyss_force_combat_until = 999
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+            self.assertTrue(self.task.do_check_in_combat(False))
+            self.task.get_abyss_remaining_time.return_value = 0
+            self.assertFalse(self.task.do_check_in_combat(False))
+        self.task.reset_to_false.assert_called_once_with(reason='Tower timer expired')
+
+    def test_timer_grace_is_bounded_even_for_liberation(self):
+        for liberation, now, expected in [(False, 101, True), (False, 102, False),
+                                          (True, 107, True), (True, 109, False)]:
+            with self.subTest(liberation=liberation, now=now):
+                self.mock_active_combat(remaining=None)
+                self.task.in_liberation = liberation
+                with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=now):
+                    self.assertEqual(self.task.do_check_in_combat(False), expected)
+
+    def test_combat_stops_on_world_defeat_or_wall_clock_limit(self):
+        for world, defeated, now in ((True, False, 101), (False, True, 101), (False, False, 500)):
+            with self.subTest(world=world, defeated=defeated, now=now):
+                self.mock_active_combat()
+                self.task._world_visible.return_value = world
+                self.task.find_one.return_value = object() if defeated else None
+                with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=now):
+                    self.assertFalse(self.task.do_check_in_combat(False))
+                self.task.reset_to_false.assert_called_once()
+                self.task.get_abyss_remaining_time.assert_not_called()
+
+    def test_new_rotation_requires_fresh_timer_even_during_grace(self):
+        self.mock_active_combat(remaining=None)
+        self.task.next_frame = Mock()
+        self.task.in_liberation = True
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+            self.assertFalse(self.task._rotation_ready())
+        self.task.get_abyss_remaining_time.assert_called_once_with(force=True)
+
+    def test_rotation_reuses_current_char_and_rechecks_after_target(self):
+        for auto_target in (True, False):
+            with self.subTest(auto_target=auto_target):
+                self.task.config['Auto Target'] = auto_target
+                self.task._rotation_ready = Mock(side_effect=([True, True, False] if auto_target else [True, False]))
+                self.task.target_enemy = Mock()
+                char = Mock()
+                self.task.get_current_char = Mock(return_value=char)
+                self.task._run_tower_combat()
+                char.perform.assert_called_once_with()
+                self.assertEqual(self.task.target_enemy.call_count, int(auto_target))
+        self.task.config['Auto Target'] = True
+        self.task._rotation_ready = Mock(side_effect=[True, False])
+        self.task.get_current_char.reset_mock()
+        self.task._run_tower_combat()
+        self.task.get_current_char.assert_not_called()
+
+    def test_disabled_auto_target_blocks_targeting_calls(self):
+        self.task.config['Auto Target'] = False
+        self.task._toa_combat_active = True
+        with patch.object(BaseCombatTask, 'target_enemy') as target, patch.object(BaseCombatTask, 'middle_click') as click:
+            self.assertFalse(self.task.target_enemy())
+            self.assertFalse(self.task.middle_click())
+            target.assert_not_called()
+            click.assert_not_called()
+
+    def test_disabled_liberation_is_reported_unavailable(self):
+        self.task.use_liberation = False
+        with patch.object(BaseCombatTask, 'available') as available:
+            self.assertFalse(self.task.available('liberation'))
+            available.assert_not_called()
+            self.task.available('resonance')
+            available.assert_called_once_with('resonance', check_color=True, check_cd=True)
+
+    def test_death_path_does_not_revive_or_teleport(self):
+        for defeated, error in ((True, CharDeadException), (False, NotInCombatException)):
+            with self.subTest(defeated=defeated):
+                self.task.find_one = Mock(return_value=object() if defeated else None)
+                self.task.reset_to_false = Mock()
+                self.task.revive_action = Mock()
+                with self.assertRaises(error):
+                    self.task.raise_not_in_combat('test')
+                self.task.revive_action.assert_not_called()
+                self.task.reset_to_false.assert_called_once_with(reason='test')
 
 
 if __name__ == '__main__':

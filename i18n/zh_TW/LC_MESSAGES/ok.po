@@ -2386,8 +2386,8 @@ msgstr "每次開始日常任務時，檢查並領取簽到等活動贈禮和全
 msgid "Tower of Adversity (Assisted)"
 msgstr "逆境深塔（輔助模式）"
 
-msgid "Preview only: select the floor and team manually. Challenge automation is not implemented yet."
-msgstr "僅預覽：請手動選擇樓層與隊伍。挑戰自動化尚未實作。"
+msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Results and retries are not automated yet."
+msgstr "手動選擇樓層和隊伍，進入逆境深塔挑戰場地，並在開始提示附近執行此任務。暫不自動辨識結果或重試。"
 
 msgid "Endgame Activities"
 msgstr "終局玩法"

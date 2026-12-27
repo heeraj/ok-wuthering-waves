@@ -2236,8 +2236,8 @@ msgstr "Al iniciar cada tarea diaria, busca regalos de eventos y recoge todos lo
 msgid "Tower of Adversity (Assisted)"
 msgstr "Torre de la Adversidad (asistida)"
 
-msgid "Preview only: select the floor and team manually. Challenge automation is not implemented yet."
-msgstr "Solo vista previa: selecciona el piso y el equipo manualmente. La automatización del desafío aún no está implementada."
+msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Results and retries are not automated yet."
+msgstr "Selecciona el piso y el equipo manualmente, entra en la arena de la Torre y ejecuta esta tarea cerca del aviso de inicio. Los resultados y los reintentos aún no se automatizan."
 
 msgid "Endgame Activities"
 msgstr "Actividades de fin de juego"
