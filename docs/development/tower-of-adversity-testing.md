@@ -159,6 +159,29 @@ measure full-concerto support handoffs, actual recipient-specific buff windows,
 DPS field time, successful skill casts and clear time on each tested team.
 Do not infer all damage buffs merely from a generic buff duration timer.
 
+### Hazard Tower goal layout
+
+The user's Hazard Tower floor selection screen explicitly shows `Hazard Zone:
+Hazard Tower`, Fleurdelys Lv. 100, and three timed objectives (90, 150, 180s
+remaining) instead of an unconditional clear objective. This verifies the
+middle tower's name and the goal variation, not the exact in-arena OCR crop.
+Recognize the exact selection heading without auto-starting from the menu.
+Allow a full set of three distinct timed objectives in arena/result evidence;
+extract numeric crests only from explicit readout or explicit status/time
+against all three observed thresholds. Never assume that a clear automatically
+earns one crest on this layout. Real crest glyph recognition remains pending.
+
+Fleurdelys combat feedback: the new Yangyang/Chisa/Shorekeeper and
+Augusta/Iuno/Shorekeeper teams were reported unable to meet the three-star
+threshold, with knockbacks and canceled rotations, and no reliable reactive
+dodge/parry. This requires a separate team/boss combat intelligence effort,
+not another screen-recognition tweak. The selection screen also displays
+Electro/Havoc resistance reduction, Glacio/Aero resistance increase, and a
+conditional Electro damage bonus: team selection and buff use must be
+measured against actual floor effects rather than assuming every floor is
+neutral. Take actual combat clips/rotation logs before calibrating attack
+telegraphs or timing windows; do not manufacture boss-move timing rules.
+
 ## Live calibration checklist
 
 Use the project's ok-script MCP workflow documented in the repository skills,

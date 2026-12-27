@@ -163,6 +163,18 @@ class TestTowerOfAdversityTask(unittest.TestCase):
                                  arena_goals=('Complete Challengè', 'Clearthe challenge with at least 90s left'))
         self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TOWER_ARENA_READY)
 
+    def test_hazard_tower_three_timed_goals_without_clear_label(self):
+        goals = ('Clear the challenge with at least 90s left',
+                 'Clear the challenge with at least 150s left',
+                 'Clear the challenge with at least 180s left')
+        self.mock_standard_arena(arena_floor=('Hazard Tower - Floor 1',), arena_goals=goals)
+        self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TOWER_ARENA_READY)
+        for incomplete in (goals[:2], goals[:2] + goals[:1]):
+            self.mock_standard_arena(arena_floor=('Hazard Tower - Floor 1',), arena_goals=incomplete)
+            self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.UNKNOWN)
+        self.mock_screen(title=('Hazard Zone: Hazard Tower',), button=('Start Challenge',))
+        self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TOWER_FLOOR_READY)
+
     def test_standard_client_ocr_f_key_fallback(self):
         for marker in ((), ('abyss_tower_start_marker',)):
             with self.subTest(marker=marker):
@@ -619,6 +631,15 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         for incomplete in (body[:-2], body[:4] + body[2:4], ('A', 'A', 'A')):
             self.mock_result_screen(('Challenge Complete',), incomplete, ('Continue Challenge',))
             self.assertEqual(self.task.recognize_challenge_result(), ToAResult())
+        self.task.click.assert_not_called()
+        self.task.send_key.assert_not_called()
+
+    def test_hazard_clear_three_distinct_timed_goals_not_star_score(self):
+        body = ('Clear the challenge with at least 90s left',
+                'Clear the challenge with at least 150s left',
+                'Clear the challenge with at least 180s left')
+        self.mock_result_screen(('Challenge Complete',), body, ())
+        self.assertEqual(self.task.recognize_challenge_result(), ToAResult(ToAOutcome.SUCCESS))
         self.task.click.assert_not_called()
         self.task.send_key.assert_not_called()
 

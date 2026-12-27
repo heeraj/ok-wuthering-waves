@@ -17,7 +17,7 @@ from src.task.toa_results import (CONFIRM_SCORE_TEXT, CONFIRM_TEXT, FAILURE_TEXT
 
 # The start labels and button region are shared with the existing Abyss
 # restart helper. Neither the label nor the team-screen template is ToA-specific.
-_TOWER_TITLE = re.compile(r'(?:Tower\s+of\s+Adversity|逆境深塔)', re.I)
+_TOWER_TITLE = re.compile(r'(?:Tower\s+of\s+Adversity|逆境深塔|Hazard\s+Zone\s*:\s*(?:Resonant|Echoing|Hazard)\s+Tower)', re.I)
 _START_CHALLENGE = re.compile(
     r'(?:挑战开始|挑戰開始|开始挑战|開始挑戰|开启挑战|開啟挑戰|Start\s*Challenge)', re.I)
 
@@ -112,6 +112,11 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         return any(pattern.fullmatch(unicodedata.normalize('NFKC', item.name).strip())
                    for item in self.ocr(box=box))
 
+    @staticmethod
+    def _timed_goal_thresholds(texts):
+        return {int(match[1]) for text in texts
+                if (match := _ARENA_TIMED_GOAL.fullmatch(text)) and 0 < int(match[1]) <= 600}
+
     def recognize_challenge_screen(self) -> ToAScreen:
         """Classify the current frame without clicking, moving or starting combat.
 
@@ -151,8 +156,11 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             evidence.append(f'Tower floor text={floor}')
             if floor:
                 goals = [normalize(item.name) for item in self.ocr(box=self.box_of_screen(*_ARENA_GOALS_BOX))]
-                goal_text = (any(_ARENA_CLEAR.fullmatch(g) for g in goals) and
-                             any(_ARENA_TIMED_GOAL.fullmatch(g) for g in goals))
+                timed_goals = self._timed_goal_thresholds(goals)
+                # Hazard Tower's three objectives can all be time thresholds.
+                # Do not require a separate Complete Challenge label there.
+                goal_text = (any(_ARENA_CLEAR.fullmatch(g) for g in goals) and bool(timed_goals)
+                             or len(timed_goals) == 3)
                 evidence.append(f'Tower goals={goal_text}')
                 if goal_text:
                     start_text = self._has_screen_text(self.box_of_screen(*_ARENA_START_TEXT_BOX), _START_CHALLENGE)
@@ -394,12 +402,13 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             # Live Tower clear screens show Return to Tower and Continue
             # Challenge, not Confirm Score. While buttons animate in, the
             # exact completion header plus the complete set of objective
-            # labels (clear + two distinct timed goals) is sufficient to stop
+            # labels (clear + two distinct timed goals, or three distinct timed
+            # goals) is sufficient to stop
             # combat and observe a clear, but says nothing about earned stars.
             goals = [normalize(text) for text in candidates]
-            timed_goals = {int(match[1]) for text in goals
-                           if (match := _ARENA_TIMED_GOAL.fullmatch(text)) and 0 < int(match[1]) <= 600}
-            all_objectives = any(_ARENA_CLEAR.fullmatch(text) for text in goals) and len(timed_goals) == 2
+            timed_goals = self._timed_goal_thresholds(goals)
+            all_objectives = (any(_ARENA_CLEAR.fullmatch(text) for text in goals) and len(timed_goals) == 2
+                              or len(timed_goals) == 3)
             if not (confirm or retry_box or tower_return or all_objectives):
                 return unknown, None
             stars = parse_crest_count(candidates)

@@ -175,13 +175,15 @@ def parse_crest_count(texts):
 
     if any(len(statuses) > 1 for statuses in objectives.values()) or len(result_times) > 1:
         return None
-    if len(objectives) == 3 and 0 in objectives:
+    if len(objectives) == 3:
         keys = sorted(objectives)
         if all(objectives[key] for key in keys):
             passes = [next(iter(objectives[key])) for key in keys]
-            # On a successful clear, the basic objective must be satisfied;
-            # a harder time objective cannot pass while an easier one fails.
-            if not passes[0] or (passes[2] and not passes[1]):
+            # The basic clear objective, if present, must be satisfied.
+            # Hazard may instead show three timed thresholds, in which case
+            # even a successful clear can earn zero stars. In either layout
+            # a harder threshold cannot pass while an easier one fails.
+            if (0 in objectives and not passes[0]) or any(passes[i] and not passes[i - 1] for i in (1, 2)):
                 return None
             counts.add(sum(passes))
         if result_times:

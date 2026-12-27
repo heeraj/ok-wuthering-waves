@@ -82,6 +82,18 @@ class TestToACrestRecognition(unittest.TestCase):
         self.assertIsNone(parse_crest_count(['Remaining Time: 04:59']))
         self.assertIsNone(parse_crest_count([*base, 'Remaining Time: 03:00', 'Stars: 2/3']))
 
+    def test_hazard_three_timed_objectives_without_basic_clear(self):
+        goals = [f'Clear the challenge with at least {seconds}s left' for seconds in (90, 150, 180)]
+        self.assertIsNone(parse_crest_count(goals))
+        for time, expected in [('01:29', 0), ('01:30', 1), ('02:30', 2), ('03:00', 3)]:
+            self.assertEqual(parse_crest_count([*goals, f'Remaining Time: {time}']), expected)
+        for count in range(4):
+            marked = [f'{"✓" if i < count else "✗"} {goal}' for i, goal in enumerate(goals)]
+            self.assertEqual(parse_crest_count(marked), count)
+        self.assertIsNone(parse_crest_count([f'✗ {goals[0]}', f'✓ {goals[1]}', f'✗ {goals[2]}']))
+        self.assertIsNone(parse_crest_count([*goals[:2], 'Remaining Time: 03:00']))
+        self.assertIsNone(parse_crest_count([*goals, 'Remaining Time: 03:00', 'Stars: 2/3']))
+
     def test_partial_status_conflicting_with_explicit_final_time_is_unknown(self):
         items = ['✓ Clear the challenge', '✗ Clear the challenge with at least 120s remaining',
                  'Clear the challenge with at least 180s remaining', 'Remaining Time: 03:00']
