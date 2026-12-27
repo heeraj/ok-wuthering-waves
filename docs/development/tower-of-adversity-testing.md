@@ -84,6 +84,24 @@ mocked OCR, frame observations and input calls. In the development workspace
 the ok-script runtime was unavailable; framework imports were stubbed for
 those task tests. Neither form of test establishes real-game accuracy.
 
+## First live standard-client calibration (1920×1080, English)
+
+The first user run successfully attached to the game but returned `unknown`
+when standing at the `F Start Challenge` prompt on Resonant Tower - Floor 1.
+No game input was sent. The arena screenshot gives a second, conservative
+recognition path: party HUD, no overworld marker, exact Resonant Tower floor
+heading in the upper-left HUD, explicit clear and timed goals, exact Start
+Challenge label, and the F key (template or localized keycap OCR). An active
+timer prevents this text-based path from declaring the arena ready. The original
+marker path remains unchanged. The fallback is calibrated to the observed
+English Resonant Tower layout; other floor labels/languages and HD/Ultra
+clients need independent validation. A refused start now includes boolean
+recognition diagnostics to distinguish missing party, marker, title, goal,
+prompt and overworld evidence without logging personal account information.
+The text/region regression tests are mocked observations, not an actual OCR
+run on the user screenshot. The next live run must confirm recognition and
+then timer/rotation behavior before any retries are enabled.
+
 ## Live calibration checklist
 
 Use the project's ok-script MCP workflow documented in the repository skills,

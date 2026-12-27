@@ -22,6 +22,18 @@ _START_CHALLENGE = re.compile(
     r'(?:挑战开始|挑戰開始|开始挑战|開始挑戰|开启挑战|開啟挑戰|Start\s*Challenge)', re.I)
 
 
+# English standard-client arena HUD observed on Resonant Tower - Floor 1
+# at 1920x1080. Keep this strict: a generic challenge objective is not ToA.
+_ARENA_FLOOR = re.compile(r'Resonant\s+Tower\s*[-‐‑‒–—−]\s*Floor\s*[1-9]\d?', re.I)
+_ARENA_CLEAR = re.compile(r'Complete\s+Challenge', re.I)
+_ARENA_TIMED_GOAL = re.compile(
+    r'Clear\s+the\s+challenge\s+with\s+at\s+least\s+\d{1,3}\s*s\s+left', re.I)
+_ARENA_FLOOR_BOX = (0.024, 0.235, 0.36, 0.284)
+_ARENA_GOALS_BOX = (0.024, 0.278, 0.40, 0.376)
+_ARENA_START_TEXT_BOX = (0.684, 0.486, 0.87, 0.55)
+_ARENA_F_KEY_BOX = (0.622, 0.485, 0.657, 0.55)
+
+
 class ToAScreen(str, Enum):
     UNKNOWN = 'unknown'
     TOWER_TITLE_VISIBLE = 'tower title visible'
@@ -62,6 +74,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self.attempts_started = 0
         self.retries_used = 0
         self.best_stars = None
+        self._toa_screen_evidence = ""
         self.default_config.update({
             'Target Stars': 3,
             'Maximum Retries': 3,
@@ -106,25 +119,61 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         """
         # Use the existing arena region and tower-only marker, not the generic
         # Abyss marker (also used by other challenge modes).
-        marker = self.find_one('abyss_tower_start_marker',
-                               box=self.box_of_screen(0.15, 0.15, 0.85, 0.85),
-                               threshold=0.75, frame_processor=binarize_for_matching)
+        marker = bool(self.find_one('abyss_tower_start_marker',
+                                    box=self.box_of_screen(0.15, 0.15, 0.85, 0.85),
+                                    threshold=0.75, frame_processor=binarize_for_matching))
 
         # Mirror in_team's HUD evidence without setting the global login flag.
-        party_hud = sum(bool(self.find_one(f'char_{i}_text', threshold=0.8))
-                        for i in (1, 2, 3)) in (1, 2)
+        party_count = sum(bool(self.find_one(f'char_{i}_text', threshold=0.8))
+                          for i in (1, 2, 3))
+        party_hud = party_count in (1, 2)
+        evidence = [f'party buttons={party_count}/3', f'tower marker={marker}']
+        self._toa_screen_evidence = '; '.join(evidence)
         if party_hud:
             # The overworld also has a party HUD and interaction prompts.
-            if self.find_one('world_earth_icon', threshold=0.55, frame_processor=convert_bw):
+            world = self._world_visible()
+            evidence.append(f'world icon={world}')
+            self._toa_screen_evidence = '; '.join(evidence)
+            if world:
                 return ToAScreen.UNKNOWN
+            f_prompt = bool(self.find_f_with_text()) if marker else False
+            if marker and f_prompt:
+                return ToAScreen.TOWER_ARENA_READY
+
+            # The standard-client screenshot contains the floor name and
+            # three challenge goals at the upper left; the start marker may
+            # fail to match. Require exact contextual text, not a lower
+            # visual-template threshold or a generic F prompt.
+            floor = self._has_screen_text(self.box_of_screen(*_ARENA_FLOOR_BOX), _ARENA_FLOOR)
+            evidence.append(f'Resonant floor text={floor}')
+            if floor:
+                goals = [normalize(item.name) for item in self.ocr(box=self.box_of_screen(*_ARENA_GOALS_BOX))]
+                goal_text = (any(_ARENA_CLEAR.fullmatch(g) for g in goals) and
+                             any(_ARENA_TIMED_GOAL.fullmatch(g) for g in goals))
+                evidence.append(f'Tower goals={goal_text}')
+                if goal_text:
+                    start_text = self._has_screen_text(self.box_of_screen(*_ARENA_START_TEXT_BOX), _START_CHALLENGE)
+                    evidence.append(f'Start Challenge text={start_text}')
+                    if start_text:
+                        if not marker:
+                            f_prompt = bool(self.find_f_with_text())
+                        if not f_prompt:
+                            # The F keycap may also differ between clients.
+                            f_prompt = self._has_screen_text(self.box_of_screen(*_ARENA_F_KEY_BOX), re.compile(r'F', re.I))
+                        evidence.append(f'F prompt={f_prompt}')
+                        self._toa_screen_evidence = '; '.join(evidence)
+                        if f_prompt:
+                            # A visible running countdown is not a ready arena.
+                            remaining = self.get_abyss_remaining_time(force=True)
+                            if remaining is not None and remaining > 0:
+                                return ToAScreen.TIMED_CHALLENGE_UNVERIFIED
+                            return ToAScreen.TOWER_ARENA_READY
+            self._toa_screen_evidence = '; '.join(evidence)
             if marker:
-                # With no target text this helper only matches the F prompt.
-                # A distant marker is not proof that the challenge can start.
-                if self.find_f_with_text():
-                    return ToAScreen.TOWER_ARENA_READY
                 return ToAScreen.TOWER_ARENA_MARKER_VISIBLE
             # Force a fresh read: cached timers from a previous screen must
-            # not be interpreted as evidence on this frame.
+            # not be interpreted as evidence on this frame. The floor name
+            # may remain visible during combat; it alone is not a start cue.
             remaining = self.get_abyss_remaining_time(force=True)
             if remaining is not None and remaining > 0:
                 return ToAScreen.TIMED_CHALLENGE_UNVERIFIED
@@ -455,10 +504,12 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self.best_stars = None
         self._toa_attempt_confirmed = False
         self.next_frame()
+        self._toa_screen_evidence = ""
         screen = self.recognize_challenge_screen()
         if screen != ToAScreen.TOWER_ARENA_READY:
+            evidence = f' Recognition: {self._toa_screen_evidence}.' if self._toa_screen_evidence else ''
             self.log_info(f'Tower of Adversity: {screen.value}. Enter the selected arena and approach '
-                          'the start prompt, then run the task again. No game actions were taken.', notify=True)
+                          f'the start prompt, then run the task again. No game actions were taken.{evidence}', notify=True)
             return
 
         target = self.config.get('Target Stars', 3)

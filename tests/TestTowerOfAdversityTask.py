@@ -54,7 +54,8 @@ class TestTowerOfAdversityTask(unittest.TestCase):
                     self.assertTrue(self.task.validate_config(key, value))
 
     def mock_screen(self, *, title=(), button=(), features=(), party=False,
-                    prompt=False, timer=None):
+                    prompt=False, timer=None, arena_floor=(), arena_goals=(),
+                    arena_start=(), arena_f=()):
         present = set(features)
         if party:
             present.update(('char_1_text', 'char_2_text'))
@@ -63,6 +64,10 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         text_by_region = {
             (0, 0, 1, 0.23): title,
             (0.55, 0.75, 0.98, 0.98): button,
+            (0.024, 0.235, 0.36, 0.284): arena_floor,
+            (0.024, 0.278, 0.40, 0.376): arena_goals,
+            (0.684, 0.486, 0.87, 0.55): arena_start,
+            (0.622, 0.485, 0.657, 0.55): arena_f,
         }
         self.task.ocr = Mock(side_effect=lambda *, box: [
             SimpleNamespace(name=text) for text in text_by_region.get(box, ())])
@@ -125,6 +130,67 @@ class TestTowerOfAdversityTask(unittest.TestCase):
                     threshold=0.75, frame_processor=binarize_for_matching)
                 self.task.find_f_with_text.assert_called_once_with()
                 self.task.get_abyss_remaining_time.assert_not_called()
+
+    def mock_standard_arena(self, **overrides):
+        # Text/regions transcribed from the live English 1920x1080 standard
+        # client. No actual user screenshot or account information is stored.
+        settings = dict(party=True, arena_floor=('Resonant Tower - Floor 1',),
+                        arena_goals=('Complete Challenge',
+                                     'Clear the challenge with at least 90s left',
+                                     'Clear the challenge with at least 150s left'),
+                        arena_start=('Start Challenge',), prompt=True)
+        settings.update(overrides)
+        self.mock_screen(**settings)
+
+    def test_standard_client_ocr_fallback_without_tower_marker(self):
+        self.mock_standard_arena()
+        self.task.send_key = Mock()
+        self.task.next_frame = Mock()
+        self.task.click = Mock()
+        self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TOWER_ARENA_READY)
+        self.task.find_f_with_text.assert_called_once_with()
+        self.task.send_key.assert_not_called()
+        self.task.next_frame.assert_not_called()
+        self.task.click.assert_not_called()
+
+    def test_standard_client_ocr_f_key_fallback(self):
+        for marker in ((), ('abyss_tower_start_marker',)):
+            with self.subTest(marker=marker):
+                self.mock_standard_arena(features=marker, prompt=False, arena_f=('F',))
+                self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TOWER_ARENA_READY)
+
+    def test_standard_client_ocr_fallback_requires_all_evidence(self):
+        for overrides in (
+                {'arena_floor': ()},
+                {'arena_floor': ('Simulation Challenge - Floor 1',)},
+                {'arena_floor': ('Complete Resonant Tower - Floor 1',)},
+                {'arena_goals': ('Complete Challenge',)},
+                {'arena_goals': ('Clear the challenge with at least 90s left',)},
+                {'arena_start': ()},
+                {'arena_start': ('Press F to Start Challenge',)},
+                {'arena_start': ('Pick Up',)},
+                {'prompt': False, 'arena_f': ()},
+                {'prompt': False, 'arena_f': ('G',)},
+                {'party': False},
+                {'features': ('world_earth_icon',)},
+        ):
+            with self.subTest(overrides=overrides):
+                self.mock_standard_arena(**overrides)
+                self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.UNKNOWN)
+
+    def test_standard_client_running_timer_takes_precedence(self):
+        self.mock_standard_arena(timer=173)
+        self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TIMED_CHALLENGE_UNVERIFIED)
+        # The objectives remain visible in battle; without the start prompt
+        # the timer must still be recognized, not a precombat screen.
+        self.mock_standard_arena(timer=172, arena_start=(), prompt=False)
+        self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TIMED_CHALLENGE_UNVERIFIED)
+
+    def test_standard_client_diagnostics_identify_missing_prompt(self):
+        self.mock_standard_arena(prompt=False)
+        self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.UNKNOWN)
+        self.assertIn('Resonant floor text=True', self.task._toa_screen_evidence)
+        self.assertIn('F prompt=False', self.task._toa_screen_evidence)
 
     def test_marker_without_party_hud_does_not_confirm_arena(self):
         self.mock_screen(features=('abyss_tower_start_marker',), prompt=True)
