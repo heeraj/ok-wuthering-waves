@@ -400,12 +400,80 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.task._toa_deadline = 500
         self.task._toa_last_timer_seen = 100
         self.task.in_liberation = False
+        self.task._last_liberation = 0
+        self.task.log_debug = Mock()
         self.task._world_visible = Mock(return_value=False)
         self.task.find_one = Mock(return_value=None)
         self.task.in_team = Mock(return_value=(True, 1, 3))
         self.task.get_abyss_remaining_time = Mock(return_value=remaining)
         self.task.reset_to_false = Mock(return_value=False)
         self.task.scene = self.scene
+
+    def test_tower_timer_accepts_live_ocr_spacing_without_guessing_digits(self):
+        self.task.box_of_screen_scaled = Mock(return_value='timer')
+        self.task.ocr = Mock()
+        for text, expected in [
+            ('04: 55:13', 295.13),  # exact live OCR after Rover's Liberation
+            ('4:59:17', 299.17), ('04:58:85', 298.85),
+            (' 03 : 58 : 88 ', 238.88), ('04:05.25', 245.25),
+            ('０４： ５５：１３', 295.13), ('00:00:00', 0), ('04:05', 245),
+            ('04:65:00', None), ('04: 5 5:13', None), ('O4:55:13', None),
+            ('Clear 04:55:13', None), ('04:55:123', None), ('', None),
+        ]:
+            with self.subTest(text=text):
+                self.task.ocr.return_value = [SimpleNamespace(name=text)]
+                actual = self.task.get_abyss_remaining_time(force=True)
+                if expected is None:
+                    self.assertIsNone(actual)
+                else:
+                    self.assertAlmostEqual(actual, expected)
+        self.task.box_of_screen_scaled.assert_called_with(3840, 2160, 1820, 266, 2100, 340,
+                                                         name='abyss_remaining_time', hcenter=True)
+
+    def test_tower_timer_cache_respects_forced_fresh_read(self):
+        self.task.box_of_screen_scaled = Mock(return_value='timer')
+        self.task.ocr = Mock(side_effect=([SimpleNamespace(name='04: 55:13')], []))
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', side_effect=(100, 100.1, 100.2)):
+            self.assertAlmostEqual(self.task.get_abyss_remaining_time(force=True), 295.13)
+            self.assertAlmostEqual(self.task.get_abyss_remaining_time(), 295.13)
+            self.assertIsNone(self.task.get_abyss_remaining_time(force=True))
+        self.assertEqual(self.task.ocr.call_count, 2)
+
+    def test_missing_timer_immediately_after_liberation_uses_bounded_grace(self):
+        self.mock_active_combat(remaining=None)
+        self.task.in_liberation = False
+        self.task._last_liberation = 1000
+        with patch('src.task.TowerOfAdversityTask.time.time', return_value=1000.2):
+            with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=103.5):
+                self.assertTrue(self.task.do_check_in_combat(False))
+            with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=109):
+                self.assertFalse(self.task.do_check_in_combat(False))
+        self.task.reset_to_false.assert_called_once_with(reason='Tower challenge HUD lost')
+
+    def test_post_liberation_grace_does_not_resume_without_fresh_timer(self):
+        self.mock_active_combat(remaining=None)
+        self.task._last_liberation = 1000
+        self.task.next_frame = Mock()
+        self.task.get_abyss_remaining_time.side_effect = (None, 295.13)
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=103.5), \
+             patch('src.task.TowerOfAdversityTask.time.time', return_value=1000.2):
+            self.assertTrue(self.task._rotation_ready())
+        self.assertEqual(self.task.next_frame.call_count, 2)
+        self.assertEqual(self.task.get_abyss_remaining_time.call_count, 2)
+        self.assertEqual(self.task._toa_last_timer_seen, 103.5)
+
+    def test_rotation_timer_recheck_stops_for_confirmed_result_or_zero(self):
+        for remaining, result in [(0, ToAResult()),
+                                  (None, ToAResult(ToAOutcome.SUCCESS, 3))]:
+            with self.subTest(remaining=remaining, result=result):
+                self.mock_active_combat(remaining=remaining)
+                self.task._toa_attempt_confirmed = True
+                self.task.recognize_challenge_result = Mock(return_value=result)
+                self.task.next_frame = Mock()
+                with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+                    self.assertFalse(self.task._rotation_ready())
+                self.task.next_frame.assert_called_once_with()
+                self.task.get_abyss_remaining_time.assert_called_once_with(force=True)
 
     def test_timer_guard_uses_real_timer_not_forced_combat_flag(self):
         self.mock_active_combat(remaining=120)
@@ -442,7 +510,8 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.task.in_liberation = True
         with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
             self.assertFalse(self.task._rotation_ready())
-        self.task.get_abyss_remaining_time.assert_called_once_with(force=True)
+        self.assertEqual(self.task.get_abyss_remaining_time.call_count, self.task.ROTATION_TIMER_READS)
+        self.assertTrue(all(call.kwargs == {'force': True} for call in self.task.get_abyss_remaining_time.call_args_list))
 
     def test_rotation_reuses_current_char_and_rechecks_after_target(self):
         for auto_target in (True, False):

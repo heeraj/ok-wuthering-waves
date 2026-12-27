@@ -102,6 +102,28 @@ The text/region regression tests are mocked observations, not an actual OCR
 run on the user screenshot. The next live run must confirm recognition and
 then timer/rotation behavior before any retries are enabled.
 
+## Second live combat calibration
+
+The follow-up run recognized the party, sent F, confirmed the live countdown,
+selected Rover: Aero's wind routine, sent Q/E/R, and observed the Liberation HUD
+transition. The task stopped after the first Liberation because the OCR returned
+`04: 55:13` (space after a separator). The shared timer regex rejected it and
+its last previously valid observation predated the animation. The player was
+still in an active Tower fight. Another earlier run had `PostMessage` access
+denied; the successful start confirms that separate input issue was resolved
+for this run.
+
+The Tower-only timer reader now accepts whitespace surrounding separators,
+retaining strict numeric seconds and the existing cache/reset semantics. It does
+not repair ambiguous digits or accept arbitrary labels. A bounded short
+post-Liberation grace accounts for the animation flag clearing before timer OCR
+has recovered. Before a new rotation, at most three fresh frames can be read
+without input; only a fresh positive timer plus the party HUD can start the
+rotation. Zero timer, verified result, world/revive evidence, and hard limits
+remain terminal. Regression tests include the exact observed timer and rejected
+malformed alternatives. The change requires another live attempt to validate
+character switching, continuous skills, and a completed result.
+
 ## Live calibration checklist
 
 Use the project's ok-script MCP workflow documented in the repository skills,

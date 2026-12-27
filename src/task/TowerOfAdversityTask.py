@@ -54,6 +54,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
     MAX_COMBAT_SECONDS = 420
     TIMER_MISS_GRACE = 1.5
     LIBERATION_GRACE = 8
+    ROTATION_TIMER_READS = 3
     RESULT_TIMEOUT = 15
     RECHALLENGE_TIMEOUT = 30
 
@@ -250,6 +251,37 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             raise CharDeadException(message)
         raise NotInCombatException(message)
 
+    def get_abyss_remaining_time(self, force=False):
+        """Read the Tower timer using the shared ROI, with OCR separator spacing.
+
+        The live standard client produced `04: 55:13` immediately after a
+        Liberation. Normalize only whitespace around separators, never digits
+        or unsupported characters. Keep the inherited cache/reset contract.
+        """
+        now = time.monotonic()
+        if not force and now - getattr(self, '_abyss_timer_checked_at', 0) < 0.4:
+            return getattr(self, '_abyss_timer_value', None)
+        self._abyss_timer_checked_at = now
+        box = self.box_of_screen_scaled(3840, 2160, 1820, 266, 2100, 340,
+                                         name='abyss_remaining_time', hcenter=True)
+        self._abyss_timer_value = None
+        for item in self.ocr(box=box):
+            text = unicodedata.normalize('NFKC', item.name).strip()
+            if match := re.fullmatch(r'(\d{1,2})\s*:\s*([0-5]\d)(?:\s*[:.]\s*(\d{1,2}))?', text):
+                fraction = int(match[3]) / 10 ** len(match[3]) if match[3] else 0
+                self._abyss_timer_value = int(match[1]) * 60 + int(match[2]) + fraction
+                break
+        return self._abyss_timer_value
+
+    def _timer_grace_seconds(self):
+        # The shared character engine clears in_liberation immediately when
+        # the party HUD returns. The last positive timer can still predate the
+        # whole animation. Honor a short post-animation reacquisition window,
+        # bounded by LIBERATION_GRACE since the actual last positive timer.
+        elapsed = time.time() - getattr(self, '_last_liberation', 0)
+        recent_animation = 0 <= elapsed <= self.TIMER_MISS_GRACE
+        return self.LIBERATION_GRACE if self.in_liberation or recent_animation else self.TIMER_MISS_GRACE
+
     def _read_active_timer(self, force=False):
         if self._world_visible() or not self.in_team()[0]:
             return None
@@ -275,25 +307,38 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             return self.scene.set_in_combat()
         if self._toa_attempt_confirmed and self.recognize_challenge_result().outcome != ToAOutcome.UNKNOWN:
             return self.reset_to_false(reason='Tower result screen visible')
-        grace = self.LIBERATION_GRACE if self.in_liberation else self.TIMER_MISS_GRACE
+        grace = self._timer_grace_seconds()
         if now - self._toa_last_timer_seen <= grace:
             return self.scene.set_in_combat()
+        self.log_debug('Tower combat guard: challenge HUD lost beyond the timer grace window')
         return self.reset_to_false(reason='Tower challenge HUD lost')
 
     def _rotation_ready(self):
-        """Require fresh positive timer and party HUD before every new rotation."""
-        self.next_frame()
-        if not self._toa_combat_active or not self._in_combat or time.monotonic() >= self._toa_deadline:
-            return False
-        if self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8):
-            return False
-        remaining = self._read_active_timer(force=True)
-        if remaining is None or remaining <= 0:
-            if remaining == 0:
-                self._toa_timer_expired = True
-            return False
-        self._toa_last_timer_seen = time.monotonic()
-        return True
+        """Require fresh positive timer and party HUD before a new rotation.
+
+        Brief OCR flicker is not a new result. Try a bounded number of fresh
+        frames without any input, and never reuse the stale timer to attack.
+        World/revive/result/zero timer and the hard deadline remain terminal.
+        """
+        for _ in range(self.ROTATION_TIMER_READS):
+            self.next_frame()
+            now = time.monotonic()
+            if not self._toa_combat_active or not self._in_combat or now >= self._toa_deadline:
+                return False
+            if self._world_visible() or self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8):
+                return False
+            remaining = self._read_active_timer(force=True)
+            if remaining is not None:
+                if remaining <= 0:
+                    self._toa_timer_expired = True
+                    return False
+                self._toa_last_timer_seen = now
+                return True
+            if self._toa_attempt_confirmed and self.recognize_challenge_result().outcome != ToAOutcome.UNKNOWN:
+                return False
+            if now - self._toa_last_timer_seen > self._timer_grace_seconds():
+                return False
+        return False
 
     def _run_tower_combat(self):
         # Reuse the same character perform()/switch logic as AutoCombatTask.
@@ -481,8 +526,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             self.esc_count = 1  # disable generic Escape-key target recovery
             self.log_info(f'Tower challenge confirmed. Starting attempt {self.attempts_started}.', notify=True)
             self._run_tower_combat()
-        except (CharDeadException, NotInCombatException):
-            self.log_info('Tower combat interrupted; checking result without further combat input.', notify=True)
+        except (CharDeadException, NotInCombatException) as exc:
+            self.log_info(f'Tower combat interrupted: {exc}; checking result without further combat input.', notify=True)
         finally:
             self._clear_attempt_state()
 
