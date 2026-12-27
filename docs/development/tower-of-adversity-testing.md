@@ -214,3 +214,60 @@ them through the library's template workflow, and test against independent
 positive/negative frames before trusting a numeric score. Do not simply count
 gold pixels, borrow an unrelated star template or equate missing matches with
 zero crests. Never commit personal account screenshots or raw captures.
+
+
+## Task 8: first equipment-aware rotation preview (Augusta / Iuno / Shorekeeper)
+
+Opt in to **Augusta Team Rotation Preview** only for this exact team.
+Keep Use Liberation enabled; choose Shorekeeper as the active character at
+the F prompt. For initial tests set Maximum Retries to 0 and disable separate
+Auto Combat. Recovery is bounded and an unverified handoff stops the task
+rather than losing an intended Outro. Turn the preview off for other teams.
+The other Tower defaults remain unchanged.
+
+### Reference loadout and design
+- Augusta: Thunderflare Dominion R1, Crown of Valor + Void Thunder, False
+  Sovereign. Her weapon benefits from shield gains and from Intro/Skill.
+  The guide favors a three-Forte combo in this team and roughly 125% ER.
+  The first test loadout has insufficient ER for assuming the regular
+  Liberation is ready at every fixed timestamp. Use observed availability.
+- Iuno: Stonard R5, Crown of Valor + Sierra Gale, Lady of the Sea.
+  Skill before Liberation when available activates Stonard; no assumed
+  signature gauntlet effects. Hybrid/semi-DPS is the desired role. The guide
+  estimates 120–130% ER with Augusta. Confirm the final-heavy icon transition
+  and full Concerto, then switch directly into Augusta.
+- Shorekeeper: Variation R5, Rejuvenating Glow, Fallacy of No Return.
+  The weapon restores 16 Concerto on a skill cast, subject to its 20s internal
+  cooldown; the game HUD, not an assumed proc, decides whether to switch.
+  Cast skill, consume available Forte, cast Liberation, and request the
+  Fallacy summon close to Outro. The build has adequate ER for field buffs.
+- Rotation order Shorekeeper → Iuno → Augusta → Shorekeeper. For this
+  preview no deliberate quickswap; two fresh full-ring observations are
+  required before handing off. No forced/free intro. The shared switch
+  confirms the recipient slot. If evidence is incomplete, recover with
+  applicable actions for up to six steps, or stop without a premature switch.
+
+References (Prydwen profiles updated Dec 22, 2026):
+- https://www.prydwen.gg/wuthering-waves/characters/augusta
+- https://www.prydwen.gg/wuthering-waves/characters/iuno
+- https://www.prydwen.gg/wuthering-waves/characters/the-shorekeeper
+- https://arabwuwa.com/rotations/augusta-main-team-iuno-and-shorekeeper-31/
+  (signature-weapon reference, not the same loadout).
+
+### Evidence limits and live test
+The first preview adds strict buff routing, bounded recovery, Stonard skill
+preparation, a Variation-oriented Shorekeeper opener and Liberation/action
+markers. It does NOT identify weapons from equipment menus, guarantee
+every hit, detect the exact three-Forte chain or count nine Sunborne strikes.
+Augusta's held-Liberation HUD-return marker and Iuno's heavy-icon transition
+are proxies, not verified damage outcomes. Boss-specific parry/dodge is
+not implemented. Do not assume that a normal airborne Augusta animation is
+a knockback. Do not claim a 3-star clear until observed in the game.
+No account images or identifiers are included in the commit.
+
+Collect the log lines beginning with `Tower rotation preview:`, especially
+recovery, handoff-ready and actual confirmed handoff, plus a live recording
+of the first full cycle. Verify aura/field stage, Iuno Outro on Augusta,
+actual heavy/Forte stages, timed burst and final hit, and any misses or
+knockbacks. Use live evidence to replace the remaining approximate combo
+markers with validated screen recognition.

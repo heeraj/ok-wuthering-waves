@@ -1,0 +1,121 @@
+"""Headless tests for opt-in team handoff policy, no game/runtime required."""
+import time
+import unittest
+from unittest.mock import Mock
+
+from src.task.toa_team_rotation import AugustaTeamRotation, RotationIncomplete, matching_team
+
+
+class TestToATeamRotation(unittest.TestCase):
+    def setUp(self):
+        self.chars = [Mock(name=name) for name in ('Augusta', 'Iuno', 'ShoreKeeper')]
+        for i, (char, name) in enumerate(zip(self.chars, ('Augusta', 'Iuno', 'ShoreKeeper'))):
+            char.name = name
+            char.index = i
+            char.last_liberation = -1
+            char.last_heavy = -1
+            char.last_majesty_hud_return = -1
+            char.has_intro = True
+        self.task = Mock()
+        self.task.chars = self.chars
+        self.task._rotation_ready.return_value = True
+        self.task.use_liberation = True
+        self.profile = AugustaTeamRotation(self.task)
+        self.profile._recover = Mock()
+        self.profile.field_started = time.time()
+        self.task.get_current_con.return_value = 1
+
+    def select(self, i):
+        self.char = self.chars[i]
+        self.task.in_team.return_value = True, i, 3
+        self.task.get_current_char.return_value = self.char
+        self.profile.actor = self.char
+        return self.char
+
+    def completed(self, i):
+        char = self.select(i)
+        char.last_liberation = time.time()
+        char.last_heavy = time.time()
+        char.last_majesty_hud_return = time.time()
+        return char
+
+    def test_matching_team_and_order(self):
+        self.assertTrue(matching_team(self.chars))
+        self.assertFalse(matching_team(self.chars[:2]))
+        self.assertFalse(matching_team([*self.chars[:2], self.chars[0]]))
+        for i, j in [(2, 1), (1, 0), (0, 2)]:
+            self.assertIs(self.profile.next_target(self.chars[i], True), self.chars[j])
+            self.assertIs(self.profile.next_target(self.chars[i], False), self.chars[i])
+
+    def test_full_concerto_ready_without_recovery(self):
+        char = self.completed(1)
+        self.profile.prepare_handoff(char)
+        self.profile._recover.assert_not_called()
+        self.assertEqual(self.task.get_current_con.call_count, 2)
+
+    def test_partial_concerto_recovery_and_fresh_full_reads(self):
+        char = self.completed(1)
+        char.current_con = 1  # stale cached value must not bypass the gate
+        self.task.get_current_con.side_effect = [0.44, 0.53, 1, 0.98, 1, 1]
+        self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile._recover.call_count, 3)
+        self.assertEqual(char.current_con, 1)
+
+    def test_never_switch_when_concerto_stays_partial(self):
+        char = self.completed(1)
+        self.task.get_current_con.return_value = 0.53
+        with self.assertRaisesRegex(RotationIncomplete, 'no premature switch'):
+            self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile._recover.call_count, self.profile.MAX_RECOVERY_STEPS)
+
+    def test_support_needs_liberation_and_iuno_final_heavy(self):
+        for index, missing in [(2, 'last_liberation'), (1, 'last_liberation'), (1, 'last_heavy'),
+                               (0, 'last_majesty_hud_return'), (0, 'last_liberation')]:
+            with self.subTest(index=index, missing=missing):
+                self.profile = AugustaTeamRotation(self.task)
+                self.profile.field_started = time.time()
+                self.profile._recover = Mock()
+                char = self.completed(index)
+                setattr(char, missing, self.profile.field_started - 20)
+                with self.assertRaises(RotationIncomplete):
+                    self.profile.prepare_handoff(char)
+
+    def test_shorekeeper_echo_at_verified_handoff(self):
+        char = self.completed(2)
+        self.profile.prepare_handoff(char)
+        char.click_echo.assert_called_once_with(time_out=0)
+        self.profile._recover.assert_not_called()
+        self.assertEqual(self.task.get_current_con.call_count, 4)
+
+    def test_no_input_on_hud_loss_or_wrong_active_slot(self):
+        char = self.completed(2)
+        self.task._rotation_ready.return_value = False
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+        self.profile._recover.assert_not_called()
+        char.click_echo.assert_not_called()
+        self.task._rotation_ready.return_value = True
+        self.task.in_team.return_value = True, 0, 3
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+
+    def test_iuno_prepares_skill_before_existing_combo(self):
+        char = self.select(1)
+        char.resonance_available.return_value = True
+        self.profile.perform(char)
+        calls = [c[0] for c in char.method_calls]
+        self.assertLess(calls.index('click_resonance'), calls.index('do_everything'))
+        char.do_everything.assert_called_once_with(time_out=4, rotation_preview=True)
+        char.switch_next_char.assert_called_once()
+
+    def test_shorekeeper_skill_and_forte_before_liberation(self):
+        char = self.select(2)
+        self.profile.perform(char)
+        calls = [c[0] for c in char.method_calls]
+        self.assertLess(calls.index('click_resonance'), calls.index('heavy_click_forte'))
+        self.assertLess(calls.index('heavy_click_forte'), calls.index('click_liberation'))
+        char.click_echo.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

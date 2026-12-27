@@ -9,6 +9,7 @@ from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInComb
 from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
+from src.task.toa_team_rotation import (AugustaTeamRotation, PROFILE_SETTING, RotationIncomplete, matching_team)
 from src.task.toa_results import (CONFIRM_SCORE_TEXT, CONFIRM_TEXT, FAILURE_TEXT, OVERWRITE_TEXT,
                                   RECHALLENGE_TEXT, RETURN_TEXT, SAME_TEAM_TEXT, SUCCESS_TEXT,
                                   TIMEOUT_TEXT, ToAOutcome, ToAResult, decide_retry, normalize,
@@ -69,6 +70,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self.group_icon = task_icon('combat')
         self.support_schedule_task = False
         self._toa_combat_active = False
+        self._toa_team_rotation = None
         self._toa_deadline = 0
         self._toa_last_timer_seen = 0
         self._toa_attempt_confirmed = False
@@ -87,6 +89,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Retry Failed Challenges': True,
             'Stop When Target Stars Are Achieved': True,
             'Retry Successful Clears Below Target Stars': False,
+            PROFILE_SETTING: False,
         })
         self.config_description.update({
             'Target Stars': 'Desired stars (0 means any clear; 1 to 3 for a specific target).',
@@ -97,6 +100,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Retry Failed Challenges': 'Retry defeats and challenge timeouts within the retry limit.',
             'Stop When Target Stars Are Achieved': 'Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit.',
             'Retry Successful Clears Below Target Stars': 'Retry a successful clear below the target; otherwise stop and report it.',
+            PROFILE_SETTING: 'Experimental full-Concerto handoff for Augusta / Iuno (Stonard) / Shorekeeper (Variation). Start with Shorekeeper. Stops if required HUD evidence is missing.',
         })
 
     def validate_config(self, key, value):
@@ -363,7 +367,30 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             if current is None:
                 self.log_info('Tower combat stopped: active character unavailable.', notify=True)
                 break
-            current.perform()
+            if self._toa_team_rotation is not None:
+                self._toa_team_rotation.perform(current)
+            else:
+                current.perform()
+
+    def _choose_switch_target(self, current_char, has_intro, target_low_con=False):
+        if self._toa_team_rotation is not None:
+            return self._toa_team_rotation.next_target(current_char, has_intro)
+        return super()._choose_switch_target(current_char, has_intro, target_low_con)
+
+    def switch_next_char(self, current_char, post_action=None, free_intro=False, target_low_con=False):
+        if self._toa_team_rotation is None:
+            return super().switch_next_char(current_char, post_action, free_intro, target_low_con)
+        self._toa_team_rotation.prepare_handoff(current_char)
+        # Do not force an Intro: the preview just observed full Concerto,
+        # and the inherited switch confirms the target's active party slot.
+        target = self._toa_team_rotation.next_target(current_char, True)
+        super().switch_next_char(current_char, post_action, False, target_low_con)
+        if self.get_current_char() is not target or not target.has_intro:
+            raise RotationIncomplete('expected full-Concerto switch not confirmed')
+        if current_char.name == 'ShoreKeeper':
+            current_char.outrotime = current_char.last_outro_time
+            current_char.dodge_count = 5
+        self.log_info(f'Tower rotation preview: confirmed {current_char.name} -> {target.name} Intro handoff')
 
     def _result_text(self, *coords):
         return self.ocr(box=self.box_of_screen(*coords))
@@ -500,6 +527,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         return ready
 
     def _clear_attempt_state(self):
+        self._toa_team_rotation = None
         self._toa_combat_active = False
         self._toa_deadline = 0
         self._toa_last_timer_seen = 0
@@ -517,6 +545,13 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             if not self.load_chars() or self.get_current_char() is None:
                 self.log_info('Tower team could not be loaded; stopped before starting.', notify=True)
                 return ToAResult()
+            if self.config.get(PROFILE_SETTING, False):
+                if not matching_team(self.chars) or not self.use_liberation:
+                    self.log_info('Tower rotation preview requires Augusta, Iuno, Shorekeeper and Use Liberation. Stopped before starting.', notify=True)
+                    return ToAResult()
+                if self.get_current_char().name != 'ShoreKeeper':
+                    self.log_info('Tower rotation preview: select Shorekeeper as active character before starting.', notify=True)
+                    return ToAResult()
             self.next_frame()
             if self.recognize_challenge_screen() != ToAScreen.TOWER_ARENA_READY:
                 self.log_info('Tower start prompt no longer verified; stopped.', notify=True)
@@ -540,6 +575,12 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             if not self.load_chars() or self.get_current_char() is None:
                 self.log_info('Tower team unavailable after start; combat was not started.', notify=True)
                 return ToAResult()
+            if self.config.get(PROFILE_SETTING, False):
+                if not matching_team(self.chars) or self.get_current_char().name != 'ShoreKeeper':
+                    self.log_info('Tower rotation preview: team or opener changed after challenge start; stopped.', notify=True)
+                    return ToAResult()
+                self._toa_team_rotation = AugustaTeamRotation(self)
+                self.log_info('Tower rotation preview enabled: Shorekeeper -> Iuno -> Augusta.', notify=True)
             now = time.monotonic()
             self._toa_last_timer_seen = now
             self._toa_deadline = now + self.MAX_COMBAT_SECONDS
@@ -548,7 +589,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             self.esc_count = 1  # disable generic Escape-key target recovery
             self.log_info(f'Tower challenge confirmed. Starting attempt {self.attempts_started}.', notify=True)
             self._run_tower_combat()
-        except (CharDeadException, NotInCombatException) as exc:
+        except (CharDeadException, NotInCombatException, RotationIncomplete) as exc:
             self.log_info(f'Tower combat interrupted: {exc}; checking result without further combat input.', notify=True)
         finally:
             self._clear_attempt_state()
@@ -614,3 +655,4 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             self._toa_attempt_confirmed = False
             self._toa_timer_expired = False
             self.use_liberation = previous_liberation
+

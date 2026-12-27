@@ -11,7 +11,13 @@ switch_time = 3
 
 class Augusta(BaseChar):
     def do_perform(self):
-        time_out = switch_time
+        profile = getattr(self.task, '_toa_team_rotation', None)
+        preview = profile is not None and profile.actor is self
+        time_out = 14 if preview else switch_time
+        # In the opt-in Tower rotation, build the regular Liberation
+        # before spending Majesty. Other combat tasks retain old priorities.
+        majesty_ready = lambda: (self.check_majesty() and
+                                 (not preview or self.last_liberation >= profile.field_started))
         if self.has_intro:
             self.continues_normal_attack(1.13)
             if self.has_sub_dps_intro and self.check_outro() in {'char_iuno'}:
@@ -22,7 +28,7 @@ class Augusta(BaseChar):
         timeout = lambda: time.time() - start < time_out + 3
         while timeout():
             self.cycle_start()
-            if self.check_majesty():
+            if majesty_ready():
                 self.logger.debug('Augusta performs majesty')
                 if self.perform_majesty():
                     self.send_echo_key()
@@ -44,7 +50,7 @@ class Augusta(BaseChar):
                         if time.time() - start > time_out and not self.flying():
                             return self.switch_next_char()
                 else:
-                    if self.check_majesty():
+                    if majesty_ready():
                         self.wait_down()
                         if self.perform_majesty():
                             self.send_echo_key()
@@ -81,7 +87,9 @@ class Augusta(BaseChar):
             self.logger.debug('Augusta performs majesty failed: not in animation')
             self.task.in_liberation = False
             return False
-        self.task.wait_until(lambda: self.task.in_team()[0], post_action=self.click, time_out=10)
+        hud_returned = self.task.wait_until(lambda: self.task.in_team()[0], post_action=self.click, time_out=10)
+        if hud_returned:
+            self.last_majesty_hud_return = time.time()
         self.add_freeze_duration(start, time.time() - start)
         self.logger.info(f'click_liberation end {time.time() - start}')
 
@@ -114,3 +122,4 @@ class Augusta(BaseChar):
         next_char = str((self.index + 1) % len(chars) + 1)
         self.logger.debug(f'Augusta on_combat_end {self.index} switch next char: {next_char}')
         self.task.send_key(next_char)
+

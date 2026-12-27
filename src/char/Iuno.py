@@ -27,7 +27,7 @@ class Iuno(BaseChar):
         self.do_everything()
         self.switch_next_char()
 
-    def do_everything(self, time_out=1.5):
+    def do_everything(self, time_out=1.5, rotation_preview=False):
         if self.has_intro:
             time_out += 4
         start = time.time()
@@ -38,10 +38,14 @@ class Iuno(BaseChar):
         while self.time_elapsed_accounting_for_freeze(start) < time_out:
             cycle_start = time.time()
             heavy_success = False
+            heavy_start = time.monotonic()
             while self.time_elapsed_accounting_for_freeze(
                     self.last_heavy) > 20 and self.task.find_feature("iuno_heavy",
                                                                      box="box_extra_action",
                                                                      threshold=0.6):
+                if rotation_preview and time.monotonic() - heavy_start > 3:
+                    self.logger.info('Iuno preview: heavy icon did not advance')
+                    return False
                 # 特殊重击可用
                 self.sleep(0.05)
                 self.heavy_attack()
@@ -59,11 +63,15 @@ class Iuno(BaseChar):
                     return True
             if not jumped and self.task.find_feature("iuno_jump", box="box_extra_action", threshold=0.6):
                 # 可以跳 起跳
+                jump_start = time.monotonic()
                 while self.task.find_feature("iuno_jump", box="box_extra_action", threshold=0.6):
+                    if rotation_preview and time.monotonic() - jump_start > 2:
+                        self.logger.info('Iuno preview: jump icon did not advance')
+                        return False
                     self.task.jump(after_sleep=0.1)
                 time_out += 3
                 jumped = True
-                if self.has_intro:
+                if self.has_intro or rotation_preview:
                     continue
                 else:  # 没有intro, 切人取消后摇
                     return
@@ -83,3 +91,4 @@ class Iuno(BaseChar):
 
     def on_combat_end(self, chars):
         self.switch_other_char()
+

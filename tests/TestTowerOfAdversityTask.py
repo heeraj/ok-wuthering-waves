@@ -9,6 +9,7 @@ from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.TowerOfAdversityTask import ToAScreen, TowerOfAdversityTask
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.toa_results import ToAOutcome, ToAResult
+from src.task.toa_team_rotation import PROFILE_SETTING, RotationIncomplete
 
 
 class TestTowerOfAdversityTask(unittest.TestCase):
@@ -29,6 +30,7 @@ class TestTowerOfAdversityTask(unittest.TestCase):
             'Retry Failed Challenges': True,
             'Stop When Target Stars Are Achieved': True,
             'Retry Successful Clears Below Target Stars': False,
+            PROFILE_SETTING: False,
         }
         for key, value in expected.items():
             with self.subTest(key=key):
@@ -552,6 +554,38 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.task._run_tower_combat()
         self.task.get_current_char.assert_not_called()
 
+
+    def test_preview_rotation_dispatch_and_switch_target(self):
+        self.task._rotation_ready = Mock(side_effect=[True, False])
+        self.task.config['Auto Target'] = False
+        char, target = Mock(), Mock()
+        self.task.get_current_char = Mock(return_value=char)
+        self.task._toa_team_rotation = Mock()
+        self.task._toa_team_rotation.next_target.return_value = target
+        self.task._run_tower_combat()
+        self.task._toa_team_rotation.perform.assert_called_once_with(char)
+        char.perform.assert_not_called()
+        self.assertIs(self.task._choose_switch_target(char, True), target)
+        self.task._toa_team_rotation.next_target.assert_called_with(char, True)
+
+    def test_preview_incomplete_handoff_never_sends_shared_switch(self):
+        self.task._toa_team_rotation = Mock()
+        self.task._toa_team_rotation.prepare_handoff.side_effect = RotationIncomplete('missing Concerto')
+        with patch.object(BaseCombatTask, 'switch_next_char') as switch:
+            with self.assertRaises(RotationIncomplete):
+                self.task.switch_next_char(Mock(), free_intro=True)
+            switch.assert_not_called()
+
+    def test_preview_does_not_fabricate_free_intro(self):
+        self.task._toa_team_rotation = Mock()
+        char, target = Mock(name='Augusta'), Mock(has_intro=True)
+        char.name = 'Augusta'
+        self.task._toa_team_rotation.next_target.return_value = target
+        self.task.get_current_char = Mock(return_value=target)
+        with patch.object(BaseCombatTask, 'switch_next_char') as switch:
+            self.task.switch_next_char(char, free_intro=True)
+            switch.assert_called_once_with(char, None, False, False)
+
     def test_disabled_auto_target_blocks_targeting_calls(self):
         self.task.config['Auto Target'] = False
         self.task._toa_combat_active = True
@@ -888,3 +922,4 @@ class TestTowerOfAdversityTask(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
