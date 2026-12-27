@@ -70,7 +70,7 @@ class TestToATeamRotation(unittest.TestCase):
 
     def test_support_needs_liberation_and_iuno_final_heavy(self):
         for index, missing in [(2, 'last_liberation'), (1, 'last_liberation'), (1, 'last_heavy'),
-                               (0, 'last_majesty_hud_return'), (0, 'last_liberation')]:
+                               (0, 'last_majesty_hud_return')]:
             with self.subTest(index=index, missing=missing):
                 self.profile = AugustaTeamRotation(self.task)
                 self.profile.field_started = time.time()
@@ -79,6 +79,22 @@ class TestToATeamRotation(unittest.TestCase):
                 setattr(char, missing, self.profile.field_started - 20)
                 with self.assertRaises(RotationIncomplete):
                     self.profile.prepare_handoff(char)
+
+    def test_augusta_held_burst_without_regular_liberation_can_handoff(self):
+        char = self.completed(0)
+        char.last_liberation = -1
+        self.profile.prepare_handoff(char)
+        self.profile._recover.assert_not_called()
+        self.assertFalse(self.profile.liberation_seen)
+        self.assertTrue(self.profile.augusta_burst_seen)
+
+    def test_augusta_recovery_uses_majesty_even_without_regular_liberation(self):
+        char = self.select(0)
+        char.check_majesty.return_value = True
+        char.liberation_available.return_value = False
+        AugustaTeamRotation._recover(self.profile, char)
+        char.perform_majesty.assert_called_once_with()
+        char.send_liberation_key.assert_not_called()
 
     def test_shorekeeper_echo_at_verified_handoff(self):
         char = self.completed(2)

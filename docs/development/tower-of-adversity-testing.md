@@ -229,8 +229,13 @@ The other Tower defaults remain unchanged.
 - Augusta: Thunderflare Dominion R1, Crown of Valor + Void Thunder, False
   Sovereign. Her weapon benefits from shield gains and from Intro/Skill.
   The guide favors a three-Forte combo in this team and roughly 125% ER.
-  The first test loadout has insufficient ER for assuming the regular
-  Liberation is ready at every fixed timestamp. Use observed availability.
+  The first test loadout has 100% ER, so regular Liberation may not be ready
+  at fixed timestamps. Regular Liberation supplies 40% Ascendancy and damage,
+  but the held Liberation costs two Majesty stacks, not Resonance Energy.
+  Use the observed Majesty icon regardless of regular Liberation availability;
+  never demand a regular-Liberation marker before allowing the held burst or
+  its full-Concerto handoff. ER targets are rotation estimates, not a
+  minimum condition for the enhanced burst.
 - Iuno: Stonard R5, Crown of Valor + Sierra Gale, Lady of the Sea.
   Skill before Liberation when available activates Stonard; no assumed
   signature gauntlet effects. Hybrid/semi-DPS is the desired role. The guide

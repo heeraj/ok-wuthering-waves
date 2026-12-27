@@ -14,10 +14,8 @@ class Augusta(BaseChar):
         profile = getattr(self.task, '_toa_team_rotation', None)
         preview = profile is not None and profile.actor is self
         time_out = 14 if preview else switch_time
-        # In the opt-in Tower rotation, build the regular Liberation
-        # before spending Majesty. Other combat tasks retain old priorities.
-        majesty_ready = lambda: (self.check_majesty() and
-                                 (not preview or self.last_liberation >= profile.field_started))
+        # Majesty pays for held Liberation independently of Resonance
+        # Energy. Never block its icon on the regular Liberation marker.
         if self.has_intro:
             self.continues_normal_attack(1.13)
             if self.has_sub_dps_intro and self.check_outro() in {'char_iuno'}:
@@ -28,7 +26,7 @@ class Augusta(BaseChar):
         timeout = lambda: time.time() - start < time_out + 3
         while timeout():
             self.cycle_start()
-            if majesty_ready():
+            if self.check_majesty():
                 self.logger.debug('Augusta performs majesty')
                 if self.perform_majesty():
                     self.send_echo_key()
@@ -50,7 +48,7 @@ class Augusta(BaseChar):
                         if time.time() - start > time_out and not self.flying():
                             return self.switch_next_char()
                 else:
-                    if majesty_ready():
+                    if self.check_majesty():
                         self.wait_down()
                         if self.perform_majesty():
                             self.send_echo_key()

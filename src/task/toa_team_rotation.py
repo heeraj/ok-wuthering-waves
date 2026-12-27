@@ -120,7 +120,7 @@ class AugustaTeamRotation:
             elif char.resonance_available():
                 char.click_resonance(time_out=0.8)
         elif char.name == 'Augusta':
-            if self.liberation_seen and not self.augusta_burst_seen and char.check_majesty() and self.task.use_liberation:
+            if not self.augusta_burst_seen and char.check_majesty() and self.task.use_liberation:
                 char.perform_majesty()
             elif char.check_prowess():
                 char.perform_prowess()
@@ -140,12 +140,15 @@ class AugustaTeamRotation:
         self._observe_actions(char)
         for step in range(self.MAX_RECOVERY_STEPS + 1):
             con = self._observe_con(char)
-            # All three need a Liberation marker, Iuno needs her heavy icon
-            # transition, and Augusta needs the HUD return from held Liberation.
-            # These are observed transitions, not proof of landed hits.
-            actions_ready = (self.liberation_seen and
-                             (char.name != 'Iuno' or self.iuno_heavy_seen) and
-                             (char.name != 'Augusta' or self.augusta_burst_seen))
+            # Augusta's held Liberation consumes Majesty, NOT energy. A
+            # regular Liberation is useful for damage/Ascendancy, but never
+            # required for the held burst or its handoff.
+            # Indicators are transitions, not proof of landed damage.
+            if char.name == 'Augusta':
+                actions_ready = self.augusta_burst_seen
+            else:
+                actions_ready = (self.liberation_seen and
+                                 (char.name != 'Iuno' or self.iuno_heavy_seen))
             if con == 1 and actions_ready:
                 # Never divert an Iuno Outro to the healer. Fallacy is a
                 # summon and intended immediately before Shorekeeper Outro.
