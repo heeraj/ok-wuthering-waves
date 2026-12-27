@@ -860,6 +860,10 @@ class BaseCombatTask(CombatCheck):
         switch_to.has_intro = has_intro
         switch_to.has_sub_dps_intro = has_intro and current_char.is_sub_dps
 
+    def _switch_transition_ready(self, current_char, switch_to, has_intro, started_at, in_team=None):
+        """Optional task-specific gate; False means refresh a frame without input."""
+        return True
+
     def switch_next_char(self, current_char, post_action=None, free_intro=False, target_low_con=False):
         """切换到下一个最优角色。
 
@@ -899,6 +903,9 @@ class BaseCombatTask(CombatCheck):
         start = time.time()
         while True:
             in_team, current_index, _ = self.in_team()
+            if not self._switch_transition_ready(current_char, switch_to, has_intro, start, in_team):
+                self.next_frame()
+                continue
             already_switched = in_team and current_index == switch_to.index
             if not already_switched and not (isinstance(switch_to, ShoreKeeper) and has_intro):
                 self.check_combat()
@@ -924,6 +931,11 @@ class BaseCombatTask(CombatCheck):
                 if has_intro:
                     current_char.f_break(check_f_on_switch=True)
             if not already_switched:
+                # A pre-switch F break can hide the party HUD after the
+                # first observation. Let an opted-in task recheck it.
+                if not self._switch_transition_ready(current_char, switch_to, has_intro, start):
+                    self.next_frame()
+                    continue
                 if switch_to.wait_switch():
                     self.click()
                     self.sleep(0.1)
@@ -932,11 +944,17 @@ class BaseCombatTask(CombatCheck):
                     self.send_key(switch_to.index + 1)
                     self.sleep(0.001)
                     last_click = now
+                    if not self._switch_transition_ready(current_char, switch_to, has_intro, start):
+                        self.next_frame()
+                        continue
                     self.log_debug('switch not detected, send click')
                     self.click()
                     self.sleep(0.001)
                 in_team, current_index, _ = self.in_team()
             if not in_team:
+                if not self._switch_transition_ready(current_char, switch_to, has_intro, start, False):
+                    self.next_frame()
+                    continue
                 logger.info(f'not in team while switching chars_{current_char}_to_{switch_to} {now - start}')
                 # if self.debug:
                 #     self.screenshot(f'not in team while switching chars_{current_char}_to_{switch_to} {now - start}')
@@ -1437,3 +1455,4 @@ def convert_cd(text):
             return float(match.group(0))
         else:
             return 1
+

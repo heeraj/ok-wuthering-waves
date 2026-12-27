@@ -57,6 +57,9 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
     MAX_COMBAT_SECONDS = 420
     TIMER_MISS_GRACE = 1.5
     LIBERATION_GRACE = 8
+    # Live logs: the first F-break/Discernment transition completed in
+    # 5.116s, but the next hit the shared 5s missing-HUD deadline.
+    PREVIEW_SHOREKEEPER_SWITCH_GRACE = 9
     ROTATION_TIMER_READS = 3
     RESULT_TIMEOUT = 15
     RECHALLENGE_TIMEOUT = 30
@@ -376,6 +379,39 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         if self._toa_team_rotation is not None:
             return self._toa_team_rotation.next_target(current_char, has_intro)
         return super()._choose_switch_target(current_char, has_intro, target_low_con)
+
+    def _switch_transition_ready(self, current_char, switch_to, has_intro, started_at, in_team=None):
+        """Allow a bounded, read-only wait for the Augusta -> Shorekeeper Intro.
+
+        Keep the shared switch and its bookkeeping. Do not send extra keys
+        or attacks during a missing party HUD, and do not resume inputs on
+        stale timer evidence. Other switches retain the existing behavior.
+        """
+        if (self._toa_team_rotation is None or not has_intro
+                or current_char.name != 'Augusta' or switch_to.name != 'ShoreKeeper'):
+            return super()._switch_transition_ready(current_char, switch_to, has_intro, started_at, in_team)
+        now = time.monotonic()
+        if (not self._toa_combat_active or not self._in_combat or now >= self._toa_deadline
+                or time.time() - started_at >= self.PREVIEW_SHOREKEEPER_SWITCH_GRACE):
+            raise RotationIncomplete('Augusta -> Shorekeeper Intro transition timed out or combat ended')
+        if self._world_visible() or self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8):
+            raise RotationIncomplete('Augusta -> Shorekeeper transition: arena left or party defeated')
+        if in_team is None:
+            in_team = self.in_team()[0]
+        # The timer can remain visible and frozen through a Tune Break
+        # even when the party HUD is absent. It cannot authorize inputs
+        # alone: require both the party HUD and a fresh, positive timer.
+        remaining = self.get_abyss_remaining_time(force=bool(in_team))
+        if remaining is not None and remaining <= 0:
+            self._toa_timer_expired = True
+            raise RotationIncomplete('Augusta -> Shorekeeper transition: Tower timer expired')
+        if remaining is None and self._toa_attempt_confirmed:
+            if self.recognize_challenge_result().outcome != ToAOutcome.UNKNOWN:
+                raise RotationIncomplete('Augusta -> Shorekeeper transition: Tower result visible')
+        if not in_team or remaining is None:
+            return False
+        self._toa_last_timer_seen = now
+        return True
 
     def switch_next_char(self, current_char, post_action=None, free_intro=False, target_low_con=False):
         if self._toa_team_rotation is None:

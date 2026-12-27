@@ -586,6 +586,111 @@ class TestTowerOfAdversityTask(unittest.TestCase):
             self.task.switch_next_char(char, free_intro=True)
             switch.assert_called_once_with(char, None, False, False)
 
+    def test_preview_shorekeeper_transition_waits_for_hud_past_old_deadline(self):
+        self.mock_active_combat(remaining=234.2)
+        self.task._toa_team_rotation = Mock()
+        self.task._toa_attempt_confirmed = True
+        char = Mock(name='Augusta', index=0, is_sub_dps=False, last_switch_time=1006.5)
+        char.name = 'Augusta'
+        char.get_current_con.return_value = 1
+        target = Mock(name='ShoreKeeper', index=2, intro_motion_freeze_duration=0)
+        target.name = 'ShoreKeeper'
+        target.wait_switch.return_value = False
+        self.task._toa_team_rotation.next_target.return_value = target
+        self.task.update_lib_portrait_icon = Mock()
+        self.task.check_combat = Mock()
+        self.task.sleep = Mock()
+        self.task._record_switch_chain = Mock()
+        self.task.add_freeze_duration = Mock()
+        state = {'now': 1000.0, 'phase': 'outgoing'}
+
+        def party():
+            if state['phase'] in ('break', 'intro'):
+                return False, -1, 0
+            return True, 2 if state['phase'] == 'target' else 0, 3
+
+        def f_break(**kwargs):
+            if char.f_break.call_count == 1:
+                state['phase'] = 'break'
+
+        def send_key(key):
+            self.assertEqual(state['phase'], 'outgoing')
+            self.assertGreater(state['now'] - 1000, 5)
+            self.assertEqual(key, 3)
+            state['phase'] = 'intro'
+
+        def next_frame():
+            if state['phase'] == 'break':
+                if state['now'] == 1000:
+                    state['now'] = 1005.2  # still hidden after the old timeout
+                else:
+                    state.update(now=1005.4, phase='outgoing')
+            elif state['phase'] == 'intro':
+                if state['now'] < 1006:
+                    state['now'] = 1006.0
+                else:
+                    state.update(now=1006.5, phase='target')
+            else:
+                self.fail('unexpected extra wait')
+
+        self.task.in_team.side_effect = party
+        char.f_break.side_effect = f_break
+        self.task.send_key = Mock(side_effect=send_key)
+        self.task.click = Mock(side_effect=AssertionError('no blind click during animation'))
+        self.task.next_frame = Mock(side_effect=next_frame)
+        with patch('src.task.BaseCombatTask.time.time', side_effect=lambda: state['now']), \
+             patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+            BaseCombatTask.switch_next_char(self.task, char)
+        self.task.send_key.assert_called_once_with(3)
+        self.task.click.assert_not_called()
+        char.switch_out.assert_called_once_with(con_full=True)
+        self.assertTrue(target.has_intro)
+        self.assertTrue(target.is_current_char)
+        self.task._record_switch_chain.assert_called_once_with(char, target, True)
+
+    def test_preview_shorekeeper_gate_requires_fresh_positive_timer_and_party(self):
+        self.mock_active_combat(remaining=234)
+        self.task._toa_team_rotation = Mock()
+        char = SimpleNamespace(name='Augusta')
+        target = SimpleNamespace(name='ShoreKeeper')
+        with patch('src.task.TowerOfAdversityTask.time.time', return_value=1006), \
+             patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+            self.assertFalse(self.task._switch_transition_ready(char, target, True, 1000, False))
+            self.task.get_abyss_remaining_time.return_value = None
+            self.assertFalse(self.task._switch_transition_ready(char, target, True, 1000, True))
+            self.task.get_abyss_remaining_time.return_value = 234
+            self.assertTrue(self.task._switch_transition_ready(char, target, True, 1000, True))
+        self.task.get_abyss_remaining_time.assert_called_with(force=True)
+
+    def test_preview_shorekeeper_gate_remains_bounded(self):
+        self.mock_active_combat()
+        self.task._toa_team_rotation = Mock()
+        char = SimpleNamespace(name='Augusta')
+        target = SimpleNamespace(name='ShoreKeeper')
+        with patch('src.task.TowerOfAdversityTask.time.time', return_value=1009), \
+             patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+            with self.assertRaisesRegex(RotationIncomplete, 'timed out'):
+                self.task._switch_transition_ready(char, target, True, 1000, False)
+            self.assertTrue(self.task._switch_transition_ready(char, SimpleNamespace(name='Iuno'), True, 1000, False))
+            self.assertTrue(self.task._switch_transition_ready(char, target, False, 1000, False))
+        self.task.get_abyss_remaining_time.assert_not_called()
+
+    def test_preview_shorekeeper_gate_stops_for_terminal_evidence(self):
+        char = SimpleNamespace(name='Augusta')
+        target = SimpleNamespace(name='ShoreKeeper')
+        for reason in ('world', 'revive', 'timer', 'result'):
+            with self.subTest(reason=reason):
+                self.mock_active_combat(remaining=0 if reason == 'timer' else None)
+                self.task._toa_team_rotation = Mock()
+                self.task._toa_attempt_confirmed = True
+                self.task._world_visible.return_value = reason == 'world'
+                self.task.find_one.return_value = object() if reason == 'revive' else None
+                self.task.recognize_challenge_result = Mock(return_value=ToAResult(ToAOutcome.SUCCESS, 3))
+                with patch('src.task.TowerOfAdversityTask.time.time', return_value=1006), \
+                     patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+                    with self.assertRaises(RotationIncomplete):
+                        self.task._switch_transition_ready(char, target, True, 1000, False)
+
     def test_disabled_auto_target_blocks_targeting_calls(self):
         self.task.config['Auto Target'] = False
         self.task._toa_combat_active = True
