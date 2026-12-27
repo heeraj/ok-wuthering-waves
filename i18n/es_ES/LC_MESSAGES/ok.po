@@ -2232,3 +2232,60 @@ msgstr "Reclamar recompensas de versión"
 
 msgid "Check event gifts and collect all mail attachments at the start of each run."
 msgstr "Al iniciar cada tarea diaria, busca regalos de eventos y recoge todos los adjuntos del correo."
+
+msgid "Tower of Adversity (Assisted)"
+msgstr "Torre de la Adversidad (asistida)"
+
+msgid "Preview only: select the floor and team manually. Challenge automation is not implemented yet."
+msgstr "Solo vista previa: selecciona el piso y el equipo manualmente. La automatización del desafío aún no está implementada."
+
+msgid "Endgame Activities"
+msgstr "Actividades de fin de juego"
+
+msgid "Target Stars"
+msgstr "Estrellas objetivo"
+
+msgid "Maximum Retries"
+msgstr "Máximo de reintentos"
+
+msgid "Automatically Start Challenge"
+msgstr "Iniciar desafío automáticamente"
+
+msgid "Retry Failed Challenges"
+msgstr "Reintentar desafíos fallidos"
+
+msgid "Stop When Target Stars Are Achieved"
+msgstr "Detener al alcanzar las estrellas objetivo"
+
+msgid "Retry Successful Clears Below Target Stars"
+msgstr "Reintentar victorias por debajo de las estrellas objetivo"
+
+msgid "Desired stars (0 means any clear; 1 to 3 for a specific target)."
+msgstr "Estrellas deseadas (0 significa cualquier victoria; 1 a 3 para un objetivo concreto)."
+
+msgid "Additional attempts after the first attempt (0 to 10)."
+msgstr "Intentos adicionales después del primero (0 a 10)."
+
+msgid "Start the selected floor after recognizing the challenge screen."
+msgstr "Inicia el piso seleccionado tras reconocer la pantalla del desafío."
+
+msgid "Use Resonance Liberation during the challenge."
+msgstr "Usa la Liberación de Resonancia durante el desafío."
+
+msgid "Automatically target enemies during the challenge."
+msgstr "Selecciona enemigos como objetivo automáticamente durante el desafío."
+
+msgid "Retry defeats and challenge timeouts within the retry limit."
+msgstr "Reintenta las derrotas y los desafíos cuyo tiempo se agote dentro del límite de reintentos."
+
+msgid "Stop after achieving the selected star target."
+msgstr "Se detiene tras alcanzar las estrellas objetivo seleccionadas."
+
+msgid "Retry a successful clear below the target; otherwise stop and report it."
+msgstr "Reintenta una victoria por debajo del objetivo; de lo contrario, se detiene e informa del resultado."
+
+msgid "Target Stars must be an integer from 0 to 3."
+msgstr "Las estrellas objetivo deben ser un entero de 0 a 3."
+
+msgid "Maximum Retries must be an integer from 0 to 10."
+msgstr "El máximo de reintentos debe ser un entero de 0 a 10."

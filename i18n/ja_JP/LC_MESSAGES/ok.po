@@ -2254,3 +2254,60 @@ msgstr "バージョン報酬を受け取る"
 
 msgid "Check event gifts and collect all mail attachments at the start of each run."
 msgstr "デイリータスクの開始時に毎回、ログインボーナスなどのイベント報酬を確認し、メールの添付品をすべて受け取ります。"
+
+msgid "Tower of Adversity (Assisted)"
+msgstr "逆境深塔（アシスト）"
+
+msgid "Preview only: select the floor and team manually. Challenge automation is not implemented yet."
+msgstr "プレビューのみ：階層とチームを手動で選択してください。挑戦の自動化は未実装です。"
+
+msgid "Endgame Activities"
+msgstr "エンドコンテンツ"
+
+msgid "Target Stars"
+msgstr "目標星数"
+
+msgid "Maximum Retries"
+msgstr "最大リトライ回数"
+
+msgid "Automatically Start Challenge"
+msgstr "挑戦を自動開始"
+
+msgid "Retry Failed Challenges"
+msgstr "失敗した挑戦をリトライ"
+
+msgid "Stop When Target Stars Are Achieved"
+msgstr "目標星数に達したら停止"
+
+msgid "Retry Successful Clears Below Target Stars"
+msgstr "目標星数未満のクリアをリトライ"
+
+msgid "Desired stars (0 means any clear; 1 to 3 for a specific target)."
+msgstr "目標星数（0 はクリアのみ、1～3 は指定した星数）。"
+
+msgid "Additional attempts after the first attempt (0 to 10)."
+msgstr "初回挑戦後の追加試行回数（0～10）。"
+
+msgid "Start the selected floor after recognizing the challenge screen."
+msgstr "挑戦画面を認識してから選択した階層を開始します。"
+
+msgid "Use Resonance Liberation during the challenge."
+msgstr "挑戦中に共鳴解放を使用します。"
+
+msgid "Automatically target enemies during the challenge."
+msgstr "挑戦中に敵を自動でターゲットします。"
+
+msgid "Retry defeats and challenge timeouts within the retry limit."
+msgstr "上限回数内で失敗または時間切れの挑戦をリトライします。"
+
+msgid "Stop after achieving the selected star target."
+msgstr "設定した目標星数を達成したら停止します。"
+
+msgid "Retry a successful clear below the target; otherwise stop and report it."
+msgstr "目標星数未満のクリアをリトライします。無効なら停止して結果を報告します。"
+
+msgid "Target Stars must be an integer from 0 to 3."
+msgstr "目標星数は0～3の整数で指定してください。"
+
+msgid "Maximum Retries must be an integer from 0 to 10."
+msgstr "最大リトライ回数は0～10の整数で指定してください。"

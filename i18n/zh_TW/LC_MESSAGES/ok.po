@@ -2382,3 +2382,60 @@ msgstr "領取版本獎勵"
 
 msgid "Check event gifts and collect all mail attachments at the start of each run."
 msgstr "每次開始日常任務時，檢查並領取簽到等活動贈禮和全部郵件附件。"
+
+msgid "Tower of Adversity (Assisted)"
+msgstr "逆境深塔（輔助模式）"
+
+msgid "Preview only: select the floor and team manually. Challenge automation is not implemented yet."
+msgstr "僅預覽：請手動選擇樓層與隊伍。挑戰自動化尚未實作。"
+
+msgid "Endgame Activities"
+msgstr "終局玩法"
+
+msgid "Target Stars"
+msgstr "目標星數"
+
+msgid "Maximum Retries"
+msgstr "最大重試次數"
+
+msgid "Automatically Start Challenge"
+msgstr "自動開始挑戰"
+
+msgid "Retry Failed Challenges"
+msgstr "重試失敗的挑戰"
+
+msgid "Stop When Target Stars Are Achieved"
+msgstr "達到目標星數後停止"
+
+msgid "Retry Successful Clears Below Target Stars"
+msgstr "重試未達到目標星數的通關"
+
+msgid "Desired stars (0 means any clear; 1 to 3 for a specific target)."
+msgstr "目標星數（0 表示任意通關，1 至 3 表示指定星數）。"
+
+msgid "Additional attempts after the first attempt (0 to 10)."
+msgstr "首次嘗試後的額外嘗試次數（0 至 10）。"
+
+msgid "Start the selected floor after recognizing the challenge screen."
+msgstr "辨識挑戰畫面後開始已選樓層。"
+
+msgid "Use Resonance Liberation during the challenge."
+msgstr "挑戰期間使用共鳴解放。"
+
+msgid "Automatically target enemies during the challenge."
+msgstr "挑戰期間自動鎖定敵人。"
+
+msgid "Retry defeats and challenge timeouts within the retry limit."
+msgstr "在重試次數限制內重試失敗或逾時的挑戰。"
+
+msgid "Stop after achieving the selected star target."
+msgstr "達到所選目標星數後停止。"
+
+msgid "Retry a successful clear below the target; otherwise stop and report it."
+msgstr "通關但未達到目標星數時重試；否則停止並回報結果。"
+
+msgid "Target Stars must be an integer from 0 to 3."
+msgstr "目標星數必須為 0 至 3 的整數。"
+
+msgid "Maximum Retries must be an integer from 0 to 10."
+msgstr "最大重試次數必須為 0 至 10 的整數。"
