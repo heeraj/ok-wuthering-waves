@@ -124,6 +124,41 @@ remain terminal. Regression tests include the exact observed timer and rejected
 malformed alternatives. The change requires another live attempt to validate
 character switching, continuous skills, and a completed result.
 
+## Third live calibration: Echoing Tower and rotation evidence
+
+The user reported completing Echoing Tower Floors 1–3 with Lingyang and Sanhua.
+The attached log confirms sustained combat, successful result headers, and the
+team names. Echoing Tower Floor 4 refused to start with another selected team
+because the marker did not match and the text fallback only accepted Resonant.
+The fallback now accepts exact Resonant, Echoing, and Hazard Tower floor
+headings. Echoing is backed by observed OCR; Hazard still requires a live
+capture. The narrow goal-pattern tolerance covers the observed OCR spellings
+`Complete Challengè` and `Clearthe challenge`, without relaxing the party,
+world, F/start, or active timer checks.
+
+The real clear screen uses `Challenge Complete`, objective labels, and
+`Return to Tower` / `Continue Challenge`. During its animation the explicit
+header plus clear and both distinct timed objectives can stop combat before
+controls appear. The final screen is recognized via `Return to Tower` or the
+existing verified controls. `Continue Challenge` is never activated: the
+assisted task remains single-floor. The OCR glyph `A` next to each objective
+is not star evidence; the result can be a verified successful clear with an
+unverified star count. For numeric crests, obtain independently labelled
+screenshots of earned/unearned glyphs and calibrate visual recognition.
+
+Rotation review of the supplied log: Sanhua switched to Lingyang seven times;
+four switches had full concerto/intro and three occurred at approximately
+44%, 44%, and 53% concerto. Thus those three transitions could not grant a
+normal full-concerto Outro. The existing character routines request switches
+when their scripted actions complete, and the existing role/buff selector is
+not a team-specific rotation planner. The log does not contain a completed
+rotation trace for the user's other three-character teams or middle tower, so
+it is insufficient to calibrate exact team combos, buff recipients or boss
+response timing. Keep that optimization separate from screen recognition;
+measure full-concerto support handoffs, actual recipient-specific buff windows,
+DPS field time, successful skill casts and clear time on each tested team.
+Do not infer all damage buffs merely from a generic buff duration timer.
+
 ## Live calibration checklist
 
 Use the project's ok-script MCP workflow documented in the repository skills,

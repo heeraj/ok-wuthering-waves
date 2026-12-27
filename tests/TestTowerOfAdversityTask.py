@@ -153,6 +153,16 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.task.next_frame.assert_not_called()
         self.task.click.assert_not_called()
 
+    def test_standard_client_named_tower_floor_fallback(self):
+        for floor in ('Echoing Tower - Floor 4', 'Echoing Tower - Floor 2',
+                      'Hazard Tower - Floor 1', 'Resonant Tower - Floor 1'):
+            with self.subTest(floor=floor):
+                self.mock_standard_arena(arena_floor=(floor,))
+                self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TOWER_ARENA_READY)
+        self.mock_standard_arena(arena_floor=('Echoing Tower - Floor 4',),
+                                 arena_goals=('Complete Challengè', 'Clearthe challenge with at least 90s left'))
+        self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.TOWER_ARENA_READY)
+
     def test_standard_client_ocr_f_key_fallback(self):
         for marker in ((), ('abyss_tower_start_marker',)):
             with self.subTest(marker=marker):
@@ -189,7 +199,7 @@ class TestTowerOfAdversityTask(unittest.TestCase):
     def test_standard_client_diagnostics_identify_missing_prompt(self):
         self.mock_standard_arena(prompt=False)
         self.assertIs(self.task.recognize_challenge_screen(), ToAScreen.UNKNOWN)
-        self.assertIn('Resonant floor text=True', self.task._toa_screen_evidence)
+        self.assertIn('Tower floor text=True', self.task._toa_screen_evidence)
         self.assertIn('F prompt=False', self.task._toa_screen_evidence)
 
     def test_marker_without_party_hud_does_not_confirm_arena(self):
@@ -589,6 +599,39 @@ class TestTowerOfAdversityTask(unittest.TestCase):
                 self.assertFalse(result.retry_available)
                 self.task.click.assert_not_called()
                 self.task.send_key.assert_not_called()
+
+    def test_live_echoing_tower_clear_with_return_and_continue(self):
+        body = ('A', 'Clear the challenge', 'A', 'Clear the challenge with at least 90s left',
+                'A', 'Clear the challenge with at least 150s left')
+        self.mock_result_screen(('Challenge Complete',), body,
+                                ('Return to Tower', 'Continue Challenge', 'To Echoing Tower - Floor 2'))
+        self.assertEqual(self.task.recognize_challenge_result(), ToAResult(ToAOutcome.SUCCESS))
+        self.task.click.assert_not_called()
+        self.task.send_key.assert_not_called()
+
+    def test_complete_tower_objectives_stop_combat_while_controls_animate(self):
+        body = ('A', 'Clear the challenge', 'A', 'Clear the challenge with at least 90s left',
+                'A', 'Clear the challenge with at least 150s left')
+        self.mock_result_screen(('Challenge Complete',), body, ())
+        self.assertEqual(self.task.recognize_challenge_result(), ToAResult(ToAOutcome.SUCCESS))
+        # The ambiguous crest glyph and incomplete/duplicate objective lists
+        # cannot be used to infer a result or a numeric star count.
+        for incomplete in (body[:-2], body[:4] + body[2:4], ('A', 'A', 'A')):
+            self.mock_result_screen(('Challenge Complete',), incomplete, ('Continue Challenge',))
+            self.assertEqual(self.task.recognize_challenge_result(), ToAResult())
+        self.task.click.assert_not_called()
+        self.task.send_key.assert_not_called()
+
+    def test_return_to_tower_will_not_click_continue_or_assume_a_retry(self):
+        for heading, expected in (('Challenge Complete', ToAOutcome.SUCCESS),
+                                  ('Challenge Failed', ToAOutcome.DEFEAT)):
+            self.mock_result_screen((heading,), (), ('Return to Tower', 'Continue Challenge'))
+            result, button = self.task._read_result_screen()
+            self.assertEqual(result, ToAResult(expected))
+            self.assertIsNone(button)
+            self.task.click.assert_not_called()
+        self.mock_result_screen(('Pause',), (), ('Return to Tower', 'Continue Challenge'))
+        self.assertEqual(self.task.recognize_challenge_result(), ToAResult())
 
     def test_result_does_not_accept_generic_score_or_missing_context(self):
         for confirmed, party, world in [(False, False, False), (True, True, False), (True, False, True)]:

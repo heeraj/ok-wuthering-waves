@@ -22,12 +22,14 @@ _START_CHALLENGE = re.compile(
     r'(?:挑战开始|挑戰開始|开始挑战|開始挑戰|开启挑战|開啟挑戰|Start\s*Challenge)', re.I)
 
 
-# English standard-client arena HUD observed on Resonant Tower - Floor 1
-# at 1920x1080. Keep this strict: a generic challenge objective is not ToA.
-_ARENA_FLOOR = re.compile(r'Resonant\s+Tower\s*[-‐‑‒–—−]\s*Floor\s*[1-9]\d?', re.I)
-_ARENA_CLEAR = re.compile(r'Complete\s+Challenge', re.I)
+# English standard-client arena HUD observed on Resonant and Echoing Tower
+# at 1920x1080. Also allow the named middle tower (Hazard), pending its own
+# calibration. Keep the full floor heading anchored, not a generic Tower word.
+_ARENA_FLOOR = re.compile(r'(?:Resonant|Echoing|Hazard)\s+Tower\s*[-‐‑‒–—−]\s*Floor\s*[1-9]\d?', re.I)
+_ARENA_CLEAR = re.compile(r'(?:Complete|Clear\s+the)\s+Challeng[eè]', re.I)
 _ARENA_TIMED_GOAL = re.compile(
-    r'Clear\s+the\s+challenge\s+with\s+at\s+least\s+\d{1,3}\s*s\s+left', re.I)
+    r'Clear\s*the\s+challenge\s+with\s+at\s+least\s+(\d{1,3})\s*s\s+left', re.I)
+_RETURN_TO_TOWER = re.compile(r'Return\s+to\s+Tower', re.I)
 _ARENA_FLOOR_BOX = (0.024, 0.235, 0.36, 0.284)
 _ARENA_GOALS_BOX = (0.024, 0.278, 0.40, 0.376)
 _ARENA_START_TEXT_BOX = (0.684, 0.486, 0.87, 0.55)
@@ -146,7 +148,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             # fail to match. Require exact contextual text, not a lower
             # visual-template threshold or a generic F prompt.
             floor = self._has_screen_text(self.box_of_screen(*_ARENA_FLOOR_BOX), _ARENA_FLOOR)
-            evidence.append(f'Resonant floor text={floor}')
+            evidence.append(f'Tower floor text={floor}')
             if floor:
                 goals = [normalize(item.name) for item in self.ocr(box=self.box_of_screen(*_ARENA_GOALS_BOX))]
                 goal_text = (any(_ARENA_CLEAR.fullmatch(g) for g in goals) and
@@ -383,13 +385,24 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         retry_buttons = self._matches(controls, RECHALLENGE_TEXT)
         retry_box = retry_buttons[0] if len(retry_buttons) == 1 else None
         confirm = bool(self._matches(controls, CONFIRM_SCORE_TEXT))
-        has_return = bool(self._matches(controls, RETURN_TEXT))
+        tower_return = bool(self._matches(controls, _RETURN_TO_TOWER))
+        has_return = tower_return or bool(self._matches(controls, RETURN_TEXT))
         if success:
             if self._matches(body, FAILURE_TEXT) or self._matches(body, TIMEOUT_TEXT):
                 return unknown, None
-            if not (confirm or retry_box):
+            candidates = result_text_candidates(body)
+            # Live Tower clear screens show Return to Tower and Continue
+            # Challenge, not Confirm Score. While buttons animate in, the
+            # exact completion header plus the complete set of objective
+            # labels (clear + two distinct timed goals) is sufficient to stop
+            # combat and observe a clear, but says nothing about earned stars.
+            goals = [normalize(text) for text in candidates]
+            timed_goals = {int(match[1]) for text in goals
+                           if (match := _ARENA_TIMED_GOAL.fullmatch(text)) and 0 < int(match[1]) <= 600}
+            all_objectives = any(_ARENA_CLEAR.fullmatch(text) for text in goals) and len(timed_goals) == 2
+            if not (confirm or retry_box or tower_return or all_objectives):
                 return unknown, None
-            stars = parse_crest_count(result_text_candidates(body))
+            stars = parse_crest_count(candidates)
             return ToAResult(ToAOutcome.SUCCESS, stars, bool(retry_box), confirm), retry_box
 
         if not (retry_box or has_return):
