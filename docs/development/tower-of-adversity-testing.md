@@ -34,6 +34,42 @@ automatic.
   Result polling, failed start and cancellation must not launch another fight.
   The best observed stars are not necessarily a banked in-game record.
 
+## Install the separate Windows preview
+
+The preview is source code, not a production installer or an OK-Manager
+update. Keep the existing OK-Manager installation untouched.
+
+1. Download the [feature branch ZIP](https://github.com/heeraj/ok-wuthering-waves/archive/refs/heads/feature/tower-of-adversity.zip)
+   and extract **all** files into a new folder (for example,
+   `C:\Games\ok-ww-tower-preview`). Do not extract over the existing
+   manager installation and do not run directly from the ZIP.
+2. If Python 3.12 is not installed, install the Windows 3.12 interpreter
+   from [python.org](https://www.python.org/downloads/windows/).
+3. Double-click `Start_Tower_Preview.cmd` in the extracted folder.
+   It creates a local `.venv`, installs the pinned repository requirements,
+   runs the standalone Tower tests plus the registered task tests with the
+   installed framework, and launches `main_debug.py` only after they pass.
+   The first dependency installation may take several minutes.
+4. To install and run offline checks without opening the GUI, use a Command
+   Prompt in that folder: `Start_Tower_Preview.cmd --check`.
+5. Open Wuthering Waves separately. Start with English UI, 1920x1080 (16:9)
+   if available, disable unrelated Auto Combat, and choose a single Tower
+   floor and party. Walk to the F prompt in the arena. In the preview,
+   choose **Tower of Adversity (Assisted)** in manual tasks and set
+   **Maximum Retries = 0** for the first live test.
+6. Leave a completed result screen open for a screenshot. Share only the
+   relevant logs from the preview's `logs/ok-ww.log` and screenshots with
+   private account information redacted. Confirm an actual clear manually.
+
+The preview uses a separate source folder and its local virtual environment,
+not the installed manager's Python or task files. It does not automatically
+launch the game or start a task. As noted in the upstream project's disclaimer,
+using gameplay automation may risk account penalties.
+
+A feature-branch-only Windows CI workflow performs the same offline checks.
+It does not start the game, create a production release, sign an installer,
+sync any upstream update repository, or change OK-Manager.
+
 ## Offline validation
 
 Run from the fork with its normal interpreter and dependencies:
