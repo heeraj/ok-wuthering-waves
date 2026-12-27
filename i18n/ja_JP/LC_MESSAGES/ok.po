@@ -2258,8 +2258,8 @@ msgstr "デイリータスクの開始時に毎回、ログインボーナスな
 msgid "Tower of Adversity (Assisted)"
 msgstr "逆境深塔（アシスト）"
 
-msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Results and retries are not automated yet."
-msgstr "階層とチームを手動で選択し、逆境深塔の戦闘エリアに入って開始プロンプトの近くでこのタスクを実行してください。結果判定と再挑戦の自動化は未実装です。"
+msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Retries require a verified result; confirm scores manually."
+msgstr "階層とチームを手動で選択し、逆境深塔の戦闘エリアに入って開始プロンプトの近くでこのタスクを実行してください。結果を確認できた場合のみ再挑戦します。スコアは手動で確定してください。"
 
 msgid "Endgame Activities"
 msgstr "エンドコンテンツ"
@@ -2300,8 +2300,8 @@ msgstr "挑戦中に敵を自動でターゲットします。"
 msgid "Retry defeats and challenge timeouts within the retry limit."
 msgstr "上限回数内で失敗または時間切れの挑戦をリトライします。"
 
-msgid "Stop after achieving the selected star target."
-msgstr "設定した目標星数を達成したら停止します。"
+msgid "Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit."
+msgstr "設定した目標星数を達成したら停止します。無効の場合、目標達成を確認できたクリアも上限内で再挑戦できます。"
 
 msgid "Retry a successful clear below the target; otherwise stop and report it."
 msgstr "目標星数未満のクリアをリトライします。無効なら停止して結果を報告します。"

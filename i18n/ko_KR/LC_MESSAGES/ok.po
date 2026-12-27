@@ -2261,8 +2261,8 @@ msgstr "매일 임무를 시작할 때마다 출석 등 이벤트 선물을 확�
 msgid "Tower of Adversity (Assisted)"
 msgstr "역경의 탑 (보조 모드)"
 
-msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Results and retries are not automated yet."
-msgstr "층과 파티를 직접 선택하고 역경의 탑 전투 구역에 입장한 다음 시작 안내 근처에서 이 작업을 실행하세요. 결과 확인과 재도전은 아직 자동화되지 않았습니다."
+msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Retries require a verified result; confirm scores manually."
+msgstr "층과 파티를 직접 선택하고 역경의 탑 전투 구역에 입장한 다음 시작 안내 근처에서 이 작업을 실행하세요. 결과가 확인된 경우에만 재도전하며 점수는 직접 확정하세요."
 
 msgid "Endgame Activities"
 msgstr "엔드게임 콘텐츠"
@@ -2303,8 +2303,8 @@ msgstr "도전 중 적을 자동으로 조준합니다."
 msgid "Retry defeats and challenge timeouts within the retry limit."
 msgstr "재시도 제한 내에서 패배하거나 시간이 초과된 도전을 다시 시도합니다."
 
-msgid "Stop after achieving the selected star target."
-msgstr "설정한 목표 별 개수를 달성한 후 중지합니다."
+msgid "Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit."
+msgstr "설정한 목표 별 개수를 달성한 후 중지합니다. 비활성화하면 목표 달성이 확인된 클리어도 한도 내에서 재도전할 수 있습니다."
 
 msgid "Retry a successful clear below the target; otherwise stop and report it."
 msgstr "목표 별 개수에 못 미친 클리어를 재시도합니다. 비활성화 시 중지하고 결과를 보고합니다."

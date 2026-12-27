@@ -1,4 +1,4 @@
-"""Assisted Tower of Adversity with single-attempt combat integration."""
+"""Assisted single-floor Tower combat, result recognition and bounded retries."""
 
 import re
 import time
@@ -9,6 +9,10 @@ from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInComb
 from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
+from src.task.toa_results import (CONFIRM_SCORE_TEXT, CONFIRM_TEXT, FAILURE_TEXT, OVERWRITE_TEXT,
+                                  RECHALLENGE_TEXT, RETURN_TEXT, SAME_TEAM_TEXT, SUCCESS_TEXT,
+                                  TIMEOUT_TEXT, ToAOutcome, ToAResult, decide_retry, normalize,
+                                  parse_crest_count, result_text_candidates)
 
 
 # The start labels and button region are shared with the existing Abyss
@@ -38,11 +42,13 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
     MAX_COMBAT_SECONDS = 420
     TIMER_MISS_GRACE = 1.5
     LIBERATION_GRACE = 8
+    RESULT_TIMEOUT = 15
+    RECHALLENGE_TIMEOUT = 30
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "Tower of Adversity (Assisted)"
-        self.description = "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Results and retries are not automated yet."
+        self.description = "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Retries require a verified result; confirm scores manually."
         self.icon = task_icon('combat')
         self.group_name = 'Endgame Activities'
         self.group_icon = task_icon('combat')
@@ -50,6 +56,12 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self._toa_combat_active = False
         self._toa_deadline = 0
         self._toa_last_timer_seen = 0
+        self._toa_attempt_confirmed = False
+        self._toa_timer_expired = False
+        self.last_result = ToAResult()
+        self.attempts_started = 0
+        self.retries_used = 0
+        self.best_stars = None
         self.default_config.update({
             'Target Stars': 3,
             'Maximum Retries': 3,
@@ -67,7 +79,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Use Liberation': 'Use Resonance Liberation during the challenge.',
             'Auto Target': 'Automatically target enemies during the challenge.',
             'Retry Failed Challenges': 'Retry defeats and challenge timeouts within the retry limit.',
-            'Stop When Target Stars Are Achieved': 'Stop after achieving the selected star target.',
+            'Stop When Target Stars Are Achieved': 'Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit.',
             'Retry Successful Clears Below Target Stars': 'Retry a successful clear below the target; otherwise stop and report it.',
         })
 
@@ -208,9 +220,12 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         remaining = self._read_active_timer()
         if remaining is not None:
             if remaining <= 0:
+                self._toa_timer_expired = True
                 return self.reset_to_false(reason='Tower timer expired')
             self._toa_last_timer_seen = now
             return self.scene.set_in_combat()
+        if self._toa_attempt_confirmed and self.recognize_challenge_result().outcome != ToAOutcome.UNKNOWN:
+            return self.reset_to_false(reason='Tower result screen visible')
         grace = self.LIBERATION_GRACE if self.in_liberation else self.TIMER_MISS_GRACE
         if now - self._toa_last_timer_seen <= grace:
             return self.scene.set_in_combat()
@@ -225,6 +240,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             return False
         remaining = self._read_active_timer(force=True)
         if remaining is None or remaining <= 0:
+            if remaining == 0:
+                self._toa_timer_expired = True
             return False
         self._toa_last_timer_seen = time.monotonic()
         return True
@@ -232,7 +249,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
     def _run_tower_combat(self):
         # Reuse the same character perform()/switch logic as AutoCombatTask.
         # Avoid combat_once's generic post-combat healer switch, revive and
-        # world wait. Task 5 will interpret the result screen separately.
+        # world wait. Result recognition runs after combat has stopped.
         while self._rotation_ready():
             if self.config.get('Auto Target', True):
                 self.target_enemy(time_out=1)
@@ -244,7 +261,199 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 break
             current.perform()
 
+    def _result_text(self, *coords):
+        return self.ocr(box=self.box_of_screen(*coords))
+
+    @staticmethod
+    def _matches(items, pattern):
+        return [item for item in items if pattern.fullmatch(normalize(item.name))]
+
+    def _read_result_screen(self):
+        """Return an observation plus a same-frame retry box, never an action."""
+        unknown = ToAResult()
+        if not self._toa_attempt_confirmed or self._world_visible() or self.in_team()[0]:
+            return unknown, None
+        # Header and confirm region are based on the shared Abyss helper.
+        # Body/control regions and crest OCR require live calibration.
+        header = self._result_text(0.22, 0.12, 0.78, 0.44)
+        success = bool(self._matches(header, SUCCESS_TEXT))
+        failure = bool(self._matches(header, FAILURE_TEXT))
+        timed_out = bool(self._matches(header, TIMEOUT_TEXT))
+        if not (success or failure or timed_out) or (success and (failure or timed_out)):
+            return unknown, None
+
+        body = self._result_text(0.20, 0.35, 0.80, 0.76)
+        controls = self._result_text(0.15, 0.55, 0.90, 0.98)
+        if any(OVERWRITE_TEXT.search(normalize(item.name)) for item in header + body + controls):
+            return unknown, None
+        retry_buttons = self._matches(controls, RECHALLENGE_TEXT)
+        retry_box = retry_buttons[0] if len(retry_buttons) == 1 else None
+        confirm = bool(self._matches(controls, CONFIRM_SCORE_TEXT))
+        has_return = bool(self._matches(controls, RETURN_TEXT))
+        if success:
+            if self._matches(body, FAILURE_TEXT) or self._matches(body, TIMEOUT_TEXT):
+                return unknown, None
+            if not (confirm or retry_box):
+                return unknown, None
+            stars = parse_crest_count(result_text_candidates(body))
+            return ToAResult(ToAOutcome.SUCCESS, stars, bool(retry_box), confirm), retry_box
+
+        if not (retry_box or has_return):
+            return unknown, None
+        if timed_out or (failure and (self._toa_timer_expired or self._matches(body, TIMEOUT_TEXT))):
+            outcome = ToAOutcome.TIMEOUT
+        else:
+            outcome = ToAOutcome.DEFEAT
+        return ToAResult(outcome, retry_available=bool(retry_box)), retry_box
+
+    def recognize_challenge_result(self):
+        return self._read_result_screen()[0]
+
+    def _wait_for_result(self):
+        """Require two consecutive matching fresh frames; allow crest animation."""
+        last = ToAResult()
+        stable = ToAResult()
+        count = 0
+
+        def observe():
+            nonlocal last, stable, count
+            self.next_frame()
+            current = self.recognize_challenge_result()
+            if current == last and current.outcome != ToAOutcome.UNKNOWN:
+                count += 1
+            else:
+                count = 1
+            last = current
+            stable = current if count >= 2 and current.outcome != ToAOutcome.UNKNOWN else ToAResult()
+            if stable.outcome == ToAOutcome.SUCCESS and stable.stars is None:
+                # Wait for all three objective indicators to settle. If score
+                # stays unreadable, return the stable clear as unknown stars.
+                return False
+            return stable.outcome != ToAOutcome.UNKNOWN
+
+        self.wait_until(observe, time_out=self.RESULT_TIMEOUT, raise_if_not_found=False)
+        return stable
+
+    def _same_team_confirm_button(self):
+        items = self._result_text(0.10, 0.18, 0.90, 0.90)
+        dialog = ' '.join(normalize(item.name) for item in items)
+        if OVERWRITE_TEXT.search(dialog) or not self._matches(items, SAME_TEAM_TEXT):
+            return None
+        buttons = self._matches(items, CONFIRM_TEXT)
+        return buttons[0] if len(buttons) == 1 else None
+
+    def _rechallenge(self, expected_result):
+        """Click only the verified result's Rechallenge, once per retry.
+
+        Do not use the generic restart helper: it may press Escape, select a
+        floor, confirm/overwrite a score, or walk on stale marker evidence.
+        """
+        if expected_result.outcome == ToAOutcome.UNKNOWN or not expected_result.retry_available:
+            return False
+        self.next_frame()
+        fresh, button = self._read_result_screen()
+        if fresh != expected_result or not fresh.retry_available or button is None:
+            return False
+        self.click(button)
+        self.retries_used += 1
+        self._toa_attempt_confirmed = False
+        reused = False
+        ready = False
+
+        def observe():
+            nonlocal reused, ready
+            self.next_frame()
+            if self._world_visible():
+                return True
+            screen = self.recognize_challenge_screen()
+            if screen == ToAScreen.TOWER_ARENA_READY:
+                ready = True
+                return True
+            if screen not in (ToAScreen.UNKNOWN, ToAScreen.TOWER_ARENA_MARKER_VISIBLE):
+                return True
+            if screen == ToAScreen.UNKNOWN and not reused:
+                confirm = self._same_team_confirm_button()
+                if confirm is not None:
+                    self.click(confirm)
+                    reused = True
+            # If the marker is distant, wait for the user to approach it.
+            # No blind walking or repeated button clicks on a loading screen.
+            return False
+
+        self.wait_until(observe, time_out=self.RECHALLENGE_TIMEOUT, raise_if_not_found=False)
+        return ready
+
+    def _clear_attempt_state(self):
+        self._toa_combat_active = False
+        self._toa_deadline = 0
+        self._toa_last_timer_seen = 0
+        self.reset_combat_state('Tower assisted attempt ended')
+
+    def _run_attempt(self, auto_start):
+        """Run one attempt; return UNKNOWN if start was never confirmed."""
+        self._toa_attempt_confirmed = False
+        self._toa_timer_expired = False
+        try:
+            self.next_frame()
+            if self.recognize_challenge_screen() != ToAScreen.TOWER_ARENA_READY:
+                self.log_info('Tower arena changed before start; stopped.', notify=True)
+                return ToAResult()
+            if not self.load_chars() or self.get_current_char() is None:
+                self.log_info('Tower team could not be loaded; stopped before starting.', notify=True)
+                return ToAResult()
+            self.next_frame()
+            if self.recognize_challenge_screen() != ToAScreen.TOWER_ARENA_READY:
+                self.log_info('Tower start prompt no longer verified; stopped.', notify=True)
+                return ToAResult()
+
+            if auto_start:
+                self.send_key('f')
+            else:
+                self.log_info('Press F manually to start the Tower challenge (30-second wait).', notify=True)
+            if not self._wait_for_challenge_start(auto_start):
+                self.log_info('Tower challenge start was not confirmed; combat was not started.', notify=True)
+                return ToAResult()
+
+            self.next_frame()
+            remaining = self._read_active_timer(force=True)
+            if remaining is None or remaining <= 0:
+                self.log_info('Tower countdown was lost before combat; stopped.', notify=True)
+                return ToAResult()
+            self._toa_attempt_confirmed = True
+            self.attempts_started += 1
+            if not self.load_chars() or self.get_current_char() is None:
+                self.log_info('Tower team unavailable after start; combat was not started.', notify=True)
+                return ToAResult()
+            now = time.monotonic()
+            self._toa_last_timer_seen = now
+            self._toa_deadline = now + self.MAX_COMBAT_SECONDS
+            self._toa_combat_active = True
+            self.force_abyss_combat()
+            self.esc_count = 1  # disable generic Escape-key target recovery
+            self.log_info(f'Tower challenge confirmed. Starting attempt {self.attempts_started}.', notify=True)
+            self._run_tower_combat()
+        except (CharDeadException, NotInCombatException):
+            self.log_info('Tower combat interrupted; checking result without further combat input.', notify=True)
+        finally:
+            self._clear_attempt_state()
+
+        return self._wait_for_result() if self._toa_attempt_confirmed else ToAResult()
+
+    def _report_result(self, result):
+        self.last_result = result
+        if result.outcome == ToAOutcome.SUCCESS:
+            if result.stars is not None:
+                self.best_stars = result.stars if self.best_stars is None else max(self.best_stars, result.stars)
+            stars = 'unverified' if result.stars is None else f'{result.stars}/3'
+            self.log_info(f'Tower result: success; stars: {stars}. Score confirmation is manual.', notify=True)
+        else:
+            self.log_info(f'Tower result: {result.outcome.value}.', notify=True)
+
     def run(self):
+        self.last_result = ToAResult()
+        self.attempts_started = self.retries_used = 0
+        self.best_stars = None
+        self._toa_attempt_confirmed = False
         self.next_frame()
         screen = self.recognize_challenge_screen()
         if screen != ToAScreen.TOWER_ARENA_READY:
@@ -252,60 +461,38 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                           'the start prompt, then run the task again. No game actions were taken.', notify=True)
             return
 
+        target = self.config.get('Target Stars', 3)
+        maximum = self.config.get('Maximum Retries', 3)
+        if self.validate_config('Target Stars', target) or self.validate_config('Maximum Retries', maximum):
+            self.log_info('Invalid Tower target or retry count; no game actions were taken.', notify=True)
+            return
+
         previous_liberation = self.use_liberation
         try:
-            # Only activate the normal one-time lifecycle after verifying ToA.
             WWOneTimeTask.run(self)
             self.use_liberation = bool(self.config.get('Use Liberation', True))
-            self.next_frame()
-            if self.recognize_challenge_screen() != ToAScreen.TOWER_ARENA_READY:
-                self.log_info('Tower arena changed before start; stopped.', notify=True)
-                return
-            if not self.load_chars() or self.get_current_char() is None:
-                self.log_info('Tower team could not be loaded; stopped before starting.', notify=True)
-                return
-            self.next_frame()
-            if self.recognize_challenge_screen() != ToAScreen.TOWER_ARENA_READY:
-                self.log_info('Tower start prompt no longer verified; stopped.', notify=True)
-                return
-
             auto_start = bool(self.config.get('Automatically Start Challenge', True))
-            if auto_start:
-                self.send_key('f')
-            else:
-                self.log_info('Press F manually to start the Tower challenge (30-second wait).', notify=True)
-            if not self._wait_for_challenge_start(auto_start):
-                self.log_info('Tower challenge start was not confirmed; combat was not started.', notify=True)
-                return
-
-            # Confirm again before arming the engine; generic timers alone
-            # are never accepted when entering run() on an arbitrary screen.
-            self.next_frame()
-            remaining = self._read_active_timer(force=True)
-            if remaining is None or remaining <= 0:
-                self.log_info('Tower countdown was lost before combat; stopped.', notify=True)
-                return
-            # The user may have switched the active character while starting
-            # manually. Reload the real arena team before rotating.
-            if not self.load_chars() or self.get_current_char() is None:
-                self.log_info('Tower team unavailable after start; combat was not started.', notify=True)
-                return
-            now = time.monotonic()
-            self._toa_last_timer_seen = now
-            self._toa_deadline = now + self.MAX_COMBAT_SECONDS
-            self._toa_combat_active = True
-            self.force_abyss_combat()
-            # Disable the generic has_target() Escape-key recovery branch:
-            # opening a Tower pause menu is not a valid retarget action.
-            self.esc_count = 1
-            self.log_info('Tower challenge confirmed. Starting one combat attempt.', notify=True)
-            self._run_tower_combat()
-            self.log_info('Tower combat stopped. Result and stars have not been verified.', notify=True)
-        except (CharDeadException, NotInCombatException):
-            self.log_info('Tower combat interrupted. Check the current screen manually.', notify=True)
+            # Hard bound independent of game transitions: 1 initial attempt
+            # plus at most Maximum Retries additional attempts.
+            for _ in range(maximum + 1):
+                result = self._run_attempt(auto_start)
+                self._report_result(result)
+                decision = decide_retry(
+                    result, retries_used=self.retries_used, max_retries=maximum, target_stars=target,
+                    retry_failed=bool(self.config.get('Retry Failed Challenges', True)),
+                    stop_on_target=bool(self.config.get('Stop When Target Stars Are Achieved', True)),
+                    retry_below_target=bool(self.config.get('Retry Successful Clears Below Target Stars', False)))
+                if not decision.retry:
+                    best = 'unverified' if self.best_stars is None else f'{self.best_stars}/3'
+                    self.log_info(f'Tower stopped: {decision.reason}. Attempts: {self.attempts_started}; '
+                                  f'retries: {self.retries_used}/{maximum}; best observed stars: {best}.', notify=True)
+                    break
+                self.log_info(f'Tower retry {self.retries_used + 1}/{maximum}: {decision.reason}.', notify=True)
+                if not self._rechallenge(result):
+                    self.log_info('Tower rechallenge could not be verified. Stopped; check the current screen.',
+                                  notify=True)
+                    break
         finally:
-            self._toa_combat_active = False
-            self._toa_deadline = 0
-            self._toa_last_timer_seen = 0
+            self._toa_attempt_confirmed = False
+            self._toa_timer_expired = False
             self.use_liberation = previous_liberation
-            self.reset_combat_state('Tower assisted attempt ended')

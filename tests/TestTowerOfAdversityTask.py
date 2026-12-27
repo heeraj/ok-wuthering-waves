@@ -8,6 +8,7 @@ from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInComb
 from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.TowerOfAdversityTask import ToAScreen, TowerOfAdversityTask
 from src.task.WWOneTimeTask import WWOneTimeTask
+from src.task.toa_results import ToAOutcome, ToAResult
 
 
 class TestTowerOfAdversityTask(unittest.TestCase):
@@ -177,6 +178,7 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.task._read_active_timer = Mock(return_value=timer)
         self.task.force_abyss_combat = Mock()
         self.task._run_tower_combat = Mock()
+        self.task._wait_for_result = Mock(return_value=ToAResult())
         self.task.reset_combat_state = Mock()
         self.task.restart_combat_in_abyss = Mock()
         self.task.combat_once = Mock()
@@ -221,7 +223,7 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.assertFalse(self.task._toa_combat_active)
         self.assertTrue(self.task.use_liberation)
         self.task.reset_combat_state.assert_called_once_with('Tower assisted attempt ended')
-        self.assertIn('not been verified', self.task.log_info.call_args.args[0])
+        self.assertIn('result unverified', self.task.log_info.call_args.args[0])
 
     def test_manual_start_waits_without_pressing_f(self):
         self.mock_run()
@@ -420,6 +422,269 @@ class TestTowerOfAdversityTask(unittest.TestCase):
                     self.task.raise_not_in_combat('test')
                 self.task.revive_action.assert_not_called()
                 self.task.reset_to_false.assert_called_once_with(reason='test')
+
+    def mock_result_screen(self, header=(), body=(), controls=(), *, confirmed=True, party=False, world=False):
+        self.task._toa_attempt_confirmed = confirmed
+        self.task._toa_timer_expired = False
+        self.task._world_visible = Mock(return_value=world)
+        self.task.in_team = Mock(return_value=(party, 0, 3 if party else 0))
+        self.task.click = Mock()
+        self.task.send_key = Mock()
+        regions = {
+            (0.22, 0.12, 0.78, 0.44): header,
+            (0.20, 0.35, 0.80, 0.76): body,
+            (0.15, 0.55, 0.90, 0.98): controls,
+        }
+        self.task._result_text = Mock(side_effect=lambda *coords: [
+            SimpleNamespace(name=text) for text in regions.get(coords, ())])
+
+    def test_success_result_and_score_read_only(self):
+        for header, body, confirm in [
+            ('Challenge Complete', 'Crests Earned: 3/3', 'Confirm Score'),
+            ('Challenge Successful', 'Stars: 2/3', 'Confirm Results'),
+            ('挑战成功', '获得星数：１/３', '确认成绩'),
+            ('挑戰成功', 'Crests: 0/3', '確認成績'),
+        ]:
+            with self.subTest(header=header, body=body):
+                self.mock_result_screen((header,), (body,), (confirm,))
+                result = self.task.recognize_challenge_result()
+                self.assertIs(result.outcome, ToAOutcome.SUCCESS)
+                self.assertEqual(result.stars, int(body.split('/')[-2][-1]))
+                self.assertTrue(result.confirm_available)
+                self.assertFalse(result.retry_available)
+                self.task.click.assert_not_called()
+                self.task.send_key.assert_not_called()
+
+    def test_result_does_not_accept_generic_score_or_missing_context(self):
+        for confirmed, party, world in [(False, False, False), (True, True, False), (True, False, True)]:
+            with self.subTest(confirmed=confirmed, party=party, world=world):
+                self.mock_result_screen(('Challenge Complete',), ('Crests: 3/3',), ('Confirm Score',),
+                                        confirmed=confirmed, party=party, world=world)
+                self.assertEqual(self.task.recognize_challenge_result(), ToAResult())
+                self.task._result_text.assert_not_called()
+        for headers, controls in [
+            (('Challenge Complete',), ()),
+            (('Challenge Complete', 'Challenge Failed'), ('Rechallenge',)),
+            (('Complete Challenge to earn rewards',), ('Confirm Score',)),
+            (('Challenge Complete',), ('Overwrite the existing score?', 'Confirm Score')),
+        ]:
+            with self.subTest(headers=headers, controls=controls):
+                self.mock_result_screen(headers, ('Crests: 3/3',), controls)
+                self.assertEqual(self.task.recognize_challenge_result(), ToAResult())
+
+    def test_failure_and_timeout_are_not_inferred_from_missing_hud_alone(self):
+        for header, body, expired, expected in [
+            ('Challenge Failed', (), False, ToAOutcome.DEFEAT),
+            ('挑战失败', (), False, ToAOutcome.DEFEAT),
+            ("Time's Up", (), False, ToAOutcome.TIMEOUT),
+            ('Challenge Failed', ('Time Limit Exceeded',), False, ToAOutcome.TIMEOUT),
+            ('Challenge Failed', (), True, ToAOutcome.TIMEOUT),
+        ]:
+            with self.subTest(header=header, body=body, expired=expired):
+                self.mock_result_screen((header,), body, ('Rechallenge',))
+                self.task._toa_timer_expired = expired
+                self.assertEqual(self.task.recognize_challenge_result(), ToAResult(expected, retry_available=True))
+        self.mock_result_screen((), (), ('Rechallenge',))
+        self.task._toa_timer_expired = True
+        self.assertEqual(self.task.recognize_challenge_result(), ToAResult())
+
+    def test_duplicate_rechallenge_buttons_are_not_clickable(self):
+        self.mock_result_screen(('Challenge Failed',), (), ('Rechallenge', 'Rechallenge', 'Return'))
+        self.assertEqual(self.task.recognize_challenge_result(), ToAResult(ToAOutcome.DEFEAT))
+
+    def test_unknown_stars_are_not_zero_on_completed_screen(self):
+        self.mock_result_screen(('Challenge Complete',), ('3/3', 'New Record 12/12'), ('Confirm Score',))
+        self.assertEqual(self.task.recognize_challenge_result(), ToAResult(ToAOutcome.SUCCESS, confirm_available=True))
+
+    def test_result_wait_requires_two_matching_fresh_frames(self):
+        one = ToAResult(ToAOutcome.SUCCESS, 1, confirm_available=True)
+        two = ToAResult(ToAOutcome.SUCCESS, 2, confirm_available=True)
+        self.task.recognize_challenge_result = Mock(side_effect=(ToAResult(), one, two, two))
+        self.task.next_frame = Mock()
+
+        def wait(predicate, **kwargs):
+            for _ in range(4):
+                if predicate():
+                    return True
+            return False
+        self.task.wait_until = Mock(side_effect=wait)
+        self.assertEqual(self.task._wait_for_result(), two)
+        self.assertEqual(self.task.next_frame.call_count, 4)
+
+    def test_result_wait_does_not_keep_stale_result_when_screen_changes(self):
+        unknown_stars = ToAResult(ToAOutcome.SUCCESS, confirm_available=True)
+        for states, expected in [
+            ((unknown_stars, unknown_stars, unknown_stars), unknown_stars),
+            ((unknown_stars, unknown_stars, ToAResult()), ToAResult()),
+        ]:
+            with self.subTest(states=states):
+                self.task.recognize_challenge_result = Mock(side_effect=states)
+                self.task.next_frame = Mock()
+
+                def wait(predicate, **kwargs):
+                    for _ in states:
+                        if predicate():
+                            return True
+                    return False
+                self.task.wait_until = Mock(side_effect=wait)
+                self.assertEqual(self.task._wait_for_result(), expected)
+
+    def test_same_team_confirmation_requires_explicit_safe_prompt(self):
+        for texts, expected in [
+            (('Use the same team?', 'Confirm'), True),
+            (('是否使用当前队伍重新挑战？', '确认'), True),
+            (('Confirm',), False),
+            (('Do not use the same team', 'Confirm'), False),
+            (('Use the same team?', 'Overwrite existing score?', 'Confirm'), False),
+            (('Use the same team?', 'Confirm Score'), False),
+            (('Use the same team?', 'Confirm', 'Confirm'), False),
+        ]:
+            with self.subTest(texts=texts):
+                self.task._result_text = Mock(return_value=[SimpleNamespace(name=t) for t in texts])
+                self.assertEqual(bool(self.task._same_team_confirm_button()), expected)
+
+    def test_rechallenge_rechecks_result_before_click(self):
+        expected = ToAResult(ToAOutcome.DEFEAT, retry_available=True)
+        self.task.next_frame = Mock()
+        self.task.click = Mock()
+        self.task.wait_until = Mock()
+        self.task._read_result_screen = Mock(return_value=(ToAResult(ToAOutcome.SUCCESS, 3, True), object()))
+        self.assertFalse(self.task._rechallenge(expected))
+        self.task.click.assert_not_called()
+        self.task.wait_until.assert_not_called()
+        self.assertEqual(self.task.retries_used, 0)
+
+    def test_rechallenge_clicks_retry_and_same_team_once_then_verifies_arena(self):
+        expected = ToAResult(ToAOutcome.TIMEOUT, retry_available=True)
+        retry_box, confirm_box = object(), object()
+        self.task._read_result_screen = Mock(return_value=(expected, retry_box))
+        self.task.next_frame = Mock()
+        self.task.click = Mock()
+        self.task._world_visible = Mock(return_value=False)
+        self.task.recognize_challenge_screen = Mock(side_effect=(
+            ToAScreen.UNKNOWN, ToAScreen.UNKNOWN, ToAScreen.TOWER_ARENA_READY))
+        self.task._same_team_confirm_button = Mock(return_value=confirm_box)
+
+        def wait(predicate, **kwargs):
+            for _ in range(3):
+                if predicate():
+                    return True
+            return False
+        self.task.wait_until = Mock(side_effect=wait)
+        self.assertTrue(self.task._rechallenge(expected))
+        self.assertEqual([c.args[0] for c in self.task.click.call_args_list], [retry_box, confirm_box])
+        self.assertEqual(self.task.retries_used, 1)
+        self.assertFalse(self.task._toa_attempt_confirmed)
+        self.task._same_team_confirm_button.assert_called_once()
+
+    def test_retry_does_not_start_from_generic_team_menu(self):
+        expected = ToAResult(ToAOutcome.DEFEAT, retry_available=True)
+        self.task._read_result_screen = Mock(return_value=(expected, object()))
+        self.task.next_frame = Mock()
+        self.task.click = Mock()
+        self.task._world_visible = Mock(return_value=False)
+        self.task.recognize_challenge_screen = Mock(return_value=ToAScreen.TEAM_SCREEN_UNVERIFIED)
+        self.task._same_team_confirm_button = Mock()
+        self.task.wait_until = Mock(side_effect=lambda predicate, **kwargs: predicate())
+        self.assertFalse(self.task._rechallenge(expected))
+        self.task.click.assert_called_once()
+        self.task._same_team_confirm_button.assert_not_called()
+
+    def prepare_retry_run(self, results):
+        # Real run/attempt/rechallenge control flow, mocked game evidence.
+        self.mock_run(states=(ToAScreen.TOWER_ARENA_READY,) * 25)
+        self.task.recognize_challenge_screen = Mock(return_value=ToAScreen.TOWER_ARENA_READY)
+        self.task._wait_for_result = Mock(side_effect=results)
+        self.task._read_result_screen = Mock(side_effect=lambda: (self.task.last_result, object()))
+        self.task._world_visible = Mock(return_value=False)
+        self.task.wait_until = Mock(side_effect=lambda predicate, **kwargs: predicate())
+
+    def test_three_retries_means_four_attempts_and_no_fifth(self):
+        defeat = ToAResult(ToAOutcome.DEFEAT, retry_available=True)
+        self.prepare_retry_run([defeat] * 4)
+        with patch.object(WWOneTimeTask, 'run'):
+            self.task.run()
+        self.assertEqual(self.task.attempts_started, 4)
+        self.assertEqual(self.task.retries_used, 3)
+        self.assertEqual(self.task.send_key.call_count, 4)
+        self.assertEqual(self.task.click.call_count, 3)
+        self.assertEqual(self.task.reset_combat_state.call_count, 4)
+        self.assertEqual(self.task.last_result, defeat)
+        self.assertIn('retry limit reached', self.task.log_info.call_args.args[0])
+        self.assertFalse(self.task._toa_attempt_confirmed)
+
+    def test_fail_then_three_stars_stops_and_preserves_score(self):
+        failed = ToAResult(ToAOutcome.TIMEOUT, retry_available=True)
+        clear = ToAResult(ToAOutcome.SUCCESS, 3, retry_available=True, confirm_available=True)
+        self.prepare_retry_run([failed, clear])
+        with patch.object(WWOneTimeTask, 'run'):
+            self.task.run()
+        self.assertEqual(self.task.attempts_started, 2)
+        self.assertEqual(self.task.retries_used, 1)
+        self.assertEqual(self.task.best_stars, 3)
+        self.assertEqual(self.task.last_result, clear)
+        self.task.click.assert_called_once()
+        self.assertIn('target achieved', self.task.log_info.call_args.args[0])
+
+    def test_default_stops_below_target_and_unknown_stars(self):
+        for stars in (2, None):
+            with self.subTest(stars=stars):
+                self.task.config['Retry Successful Clears Below Target Stars'] = False
+                clear = ToAResult(ToAOutcome.SUCCESS, stars, True, True)
+                self.prepare_retry_run([clear])
+                with patch.object(WWOneTimeTask, 'run'):
+                    self.task.run()
+                self.task.click.assert_not_called()
+                self.assertEqual(self.task.retries_used, 0)
+                self.assertEqual(self.task.attempts_started, 1)
+
+    def test_manual_start_stays_manual_for_retry(self):
+        self.task.config['Automatically Start Challenge'] = False
+        failed = ToAResult(ToAOutcome.DEFEAT, retry_available=True)
+        self.prepare_retry_run([failed, ToAResult(ToAOutcome.SUCCESS, 3)])
+        with patch.object(WWOneTimeTask, 'run'):
+            self.task.run()
+        self.task.send_key.assert_not_called()
+        self.assertEqual(self.task._wait_for_challenge_start.call_count, 2)
+        self.assertTrue(all(call.args == (False,) for call in self.task._wait_for_challenge_start.call_args_list))
+
+    def test_opt_in_below_target_retries_then_stops_on_target(self):
+        self.task.config['Retry Successful Clears Below Target Stars'] = True
+        self.prepare_retry_run([ToAResult(ToAOutcome.SUCCESS, 2, True, True),
+                                ToAResult(ToAOutcome.SUCCESS, 3, True, True)])
+        with patch.object(WWOneTimeTask, 'run'):
+            self.task.run()
+        self.assertEqual(self.task.attempts_started, 2)
+        self.task.click.assert_called_once()
+        self.assertEqual(self.task.best_stars, 3)
+
+    def test_zero_retry_budget_and_disabled_failure_retries(self):
+        failed = ToAResult(ToAOutcome.DEFEAT, retry_available=True)
+        for maximum, enabled in [(0, True), (3, False)]:
+            with self.subTest(maximum=maximum, enabled=enabled):
+                self.task.config['Maximum Retries'] = maximum
+                self.task.config['Retry Failed Challenges'] = enabled
+                self.prepare_retry_run([failed])
+                with patch.object(WWOneTimeTask, 'run'):
+                    self.task.run()
+                self.task.click.assert_not_called()
+                self.assertEqual(self.task.attempts_started, 1)
+
+    def test_invalid_persisted_retry_count_stops_before_startup(self):
+        self.task.config['Maximum Retries'] = 1000
+        self.mock_run()
+        with patch.object(WWOneTimeTask, 'run') as startup:
+            self.task.run()
+        startup.assert_not_called()
+        self.task.send_key.assert_not_called()
+
+    def test_result_during_combat_grace_stops_instead_of_sending_more_actions(self):
+        self.mock_active_combat(remaining=None)
+        self.task._toa_attempt_confirmed = True
+        self.task.recognize_challenge_result = Mock(return_value=ToAResult(ToAOutcome.SUCCESS, 3))
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+            self.assertFalse(self.task.do_check_in_combat(False))
+        self.task.reset_to_false.assert_called_once_with(reason='Tower result screen visible')
 
 
 if __name__ == '__main__':

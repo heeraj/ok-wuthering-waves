@@ -2386,8 +2386,8 @@ msgstr "每次開始日常任務時，檢查並領取簽到等活動贈禮和全
 msgid "Tower of Adversity (Assisted)"
 msgstr "逆境深塔（輔助模式）"
 
-msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Results and retries are not automated yet."
-msgstr "手動選擇樓層和隊伍，進入逆境深塔挑戰場地，並在開始提示附近執行此任務。暫不自動辨識結果或重試。"
+msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Retries require a verified result; confirm scores manually."
+msgstr "手動選擇樓層和隊伍，進入逆境深塔挑戰場地，並在開始提示附近執行此任務。僅在結果已確認時重試；請手動確認成績。"
 
 msgid "Endgame Activities"
 msgstr "終局玩法"
@@ -2428,8 +2428,8 @@ msgstr "挑戰期間自動鎖定敵人。"
 msgid "Retry defeats and challenge timeouts within the retry limit."
 msgstr "在重試次數限制內重試失敗或逾時的挑戰。"
 
-msgid "Stop after achieving the selected star target."
-msgstr "達到所選目標星數後停止。"
+msgid "Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit."
+msgstr "達到所選目標星數後停止。關閉後，已確認達到目標的通關也可在重試上限內再次挑戰。"
 
 msgid "Retry a successful clear below the target; otherwise stop and report it."
 msgstr "通關但未達到目標星數時重試；否則停止並回報結果。"

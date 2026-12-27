@@ -2236,8 +2236,8 @@ msgstr "Al iniciar cada tarea diaria, busca regalos de eventos y recoge todos lo
 msgid "Tower of Adversity (Assisted)"
 msgstr "Torre de la Adversidad (asistida)"
 
-msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Results and retries are not automated yet."
-msgstr "Selecciona el piso y el equipo manualmente, entra en la arena de la Torre y ejecuta esta tarea cerca del aviso de inicio. Los resultados y los reintentos aún no se automatizan."
+msgid "Select the floor and team manually, enter the Tower arena and run this task near the start prompt. Retries require a verified result; confirm scores manually."
+msgstr "Selecciona el piso y el equipo manualmente, entra en la arena de la Torre y ejecuta esta tarea cerca del aviso de inicio. Los reintentos requieren un resultado verificado; confirma las puntuaciones manualmente."
 
 msgid "Endgame Activities"
 msgstr "Actividades de fin de juego"
@@ -2278,8 +2278,8 @@ msgstr "Selecciona enemigos como objetivo automáticamente durante el desafío."
 msgid "Retry defeats and challenge timeouts within the retry limit."
 msgstr "Reintenta las derrotas y los desafíos cuyo tiempo se agote dentro del límite de reintentos."
 
-msgid "Stop after achieving the selected star target."
-msgstr "Se detiene tras alcanzar las estrellas objetivo seleccionadas."
+msgid "Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit."
+msgstr "Se detiene tras alcanzar el objetivo de estrellas. Si se desactiva, los desafíos completados con el objetivo verificado pueden repetirse dentro del límite."
 
 msgid "Retry a successful clear below the target; otherwise stop and report it."
 msgstr "Reintenta una victoria por debajo del objetivo; de lo contrario, se detiene e informa del resultado."
