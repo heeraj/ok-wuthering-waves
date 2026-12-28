@@ -6,6 +6,10 @@ from src.char.BaseChar import BaseChar
 from src.char.CharFactory import get_char_by_pos
 from src.scene.WWScene import WWScene
 from src.task.AutoCombatTask import AutoCombatTask
+from src.task.adaptive_combat import (
+    AdaptiveCombatSession, SCOPE_SETTING, SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL, FARM_SETTING)
+from src.task.toa_character_profiles import FACTORY_DEFAULTS
+from src.task.toa_team_rotation import RotationIncomplete
 
 
 class TestAutoCombatTask(unittest.TestCase):
@@ -126,6 +130,164 @@ class TestAutoCombatTask(unittest.TestCase):
         self.assertFalse(self.task.run())
 
         self.assertIs(self.task.chars[0], char)
+
+    def seed_adaptive_party(self):
+        self.task._in_combat = True
+        self.task.chars = []
+        for i, name in enumerate(('Jiyan', 'Mortefi', 'Verina')):
+            char = Mock()
+            char.name, char.index = name, i
+            char.display_name = name
+            char.char_type, _, char.buff_time = FACTORY_DEFAULTS[name]
+            char.confidence = .95
+            char.has_intro = False
+            self.task.chars.append(char)
+        self.task.in_team = Mock(return_value=(True, 1, 3))
+        self.task.get_current_char = Mock(return_value=self.task.chars[1])
+        self.task.in_combat = Mock(return_value=True)
+        self.task.find_one = Mock(return_value=None)
+        self.task.next_frame = Mock()
+        self.task.is_boss = Mock(return_value=False)
+        self.task.has_health_bar = Mock(return_value=False)
+        self.task.get_abyss_remaining_time = Mock(return_value=None)
+        self.task._read_only_enemy_evidence = Mock(return_value=True)
+        self.task.log_info = Mock()
+
+    def test_adaptive_dropdown_defaults_off_and_validates(self):
+        self.assertEqual(self.task.config[SCOPE_SETTING], SCOPE_OFF)
+        self.assertFalse(self.task.config[FARM_SETTING])
+        for scope in (SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL):
+            self.assertIsNone(self.task.validate_config(SCOPE_SETTING, scope))
+        self.assertTrue(self.task.validate_config(SCOPE_SETTING, 'unknown'))
+
+    def test_boss_scope_does_not_arm_on_regular_world_enemy(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_BOSSES
+        self.assertFalse(self.task._begin_shared_rotation(self.task.config))
+        self.assertIsNone(self.task._shared_rotation_session)
+
+    def test_world_boss_and_instance_scope_arms(self):
+        for world, boss, boss_hp in ((True, True, False), (False, False, False),
+                                     (True, False, True)):
+            with self.subTest(world=world, boss=boss, boss_hp=boss_hp):
+                self.seed_adaptive_party()
+                self.task.in_world.return_value = world
+                self.task.is_boss.return_value = boss
+                self.task.has_health_bar.return_value = boss_hp
+                self.task.boss_health_box = object() if boss_hp else None
+                self.task.config[SCOPE_SETTING] = SCOPE_BOSSES
+                self.task.use_liberation = False
+                with patch.object(AdaptiveCombatSession, 'start_monitor'):
+                    self.assertTrue(self.task._begin_shared_rotation(self.task.config))
+                self.assertTrue(self.task.manual_defense_enabled())
+                self.assertTrue(self.task.use_liberation)
+                self.task._finish_shared_rotation()
+                self.assertFalse(self.task.use_liberation)
+                self.assertFalse(self.task.manual_defense_enabled())
+
+    def test_all_combat_starts_without_forced_healer_then_cleans_up(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ALL
+        def finish(session):
+            self.assertIs(session.task, self.task)
+            self.assertIs(self.task.get_current_char(), self.task.chars[1])
+            self.task.in_combat.return_value = False
+            self.task._in_combat = False
+        with patch.object(AdaptiveCombatSession, 'start_monitor'), \
+                patch.object(AdaptiveCombatSession, 'perform', autospec=True, side_effect=finish):
+            self.assertTrue(self.task.run())
+        self.task.switch_healer.assert_called_once()  # existing post-combat behavior only
+        self.task.combat_end.assert_called_once()
+        self.assertIsNone(self.task._shared_rotation_session)
+
+    def test_native_switch_is_deferred_until_verified_handoff(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ALL
+        with patch.object(AdaptiveCombatSession, 'start_monitor'):
+            self.assertTrue(self.task._begin_shared_rotation(self.task.config))
+        profile = self.task._shared_rotation_session.profile
+        actor = self.task.chars[1]
+        profile.actor = actor
+        profile.native_running = True
+        with patch.object(self.task, '_generic_switch_next_char') as switch:
+            self.task.switch_next_char(actor, free_intro=True)
+        switch.assert_not_called()
+        self.assertTrue(profile.native_requested)
+        profile.native_running = False
+        self.task._finish_shared_rotation()
+
+    def test_unsafe_adaptive_pause_does_not_restart_same_active_fight(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ALL
+        with patch.object(AdaptiveCombatSession, 'start_monitor'), \
+                patch.object(AdaptiveCombatSession, 'perform', side_effect=RotationIncomplete('protected')) as perform:
+            self.assertTrue(self.task.run())
+            self.assertFalse(self.task.run())
+            perform.assert_called_once()
+        self.assertTrue(self.task._adaptive_suspended)
+        self.task.switch_healer.assert_not_called()
+        self.task.combat_end.assert_not_called()
+        self.task._read_only_enemy_evidence.return_value = False
+        self.task._adaptive_suspended_at -= 10
+        self.assertFalse(self.task.run())
+        self.assertFalse(self.task._adaptive_suspended)
+        self.task.combat_end.assert_called_once()
+
+    def test_timed_stage_continues_across_two_enemy_waves(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ALL
+        self.task.get_abyss_remaining_time.return_value = 150
+        self.task.sleep = Mock()
+        sessions = []
+        def perform(session):
+            sessions.append(session)
+            self.task.in_combat.return_value = False
+            self.task._in_combat = False
+        def wait_next_wave(stage):
+            if len(sessions) == 1:
+                self.assertTrue(stage.can_wait())
+                self.task._in_combat = True
+                self.task.in_combat.return_value = True
+                return True
+            return False
+        with patch.object(AdaptiveCombatSession, 'start_monitor'), \
+                patch.object(AdaptiveCombatSession, 'perform', autospec=True, side_effect=perform), \
+                patch.object(self.task, '_wait_timed_stage', side_effect=wait_next_wave):
+            self.assertTrue(self.task.run())
+        self.assertEqual(len(sessions), 2)
+        self.assertIsNot(sessions[0], sessions[1])
+        self.task.combat_end.assert_called_once()
+        self.task.switch_healer.assert_not_called()
+
+    def test_disable_cleans_up_adaptive_session(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ALL
+        with patch.object(AdaptiveCombatSession, 'start_monitor'), \
+                patch.object(AdaptiveCombatSession, 'perform', side_effect=TaskDisabledException):
+            with self.assertRaises(TaskDisabledException):
+                self.task.run()
+        self.assertIsNone(self.task._shared_rotation_session)
+        self.assert_combat_cleared()
+        self.task.switch_healer.assert_not_called()
+
+    def test_on_demand_combat_requires_second_opt_in(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ALL
+        self.task.get_task_by_class = Mock(return_value=self.task)
+        self.assertIsNone(self.task._adaptive_on_demand_config())
+        self.task.config[FARM_SETTING] = True
+        self.assertIs(self.task._adaptive_on_demand_config(), self.task.config)
+        self.task.wait_combat = Mock(return_value=True)
+        self.task.wait_in_team_and_world = Mock()
+        def finish(session):
+            self.task.in_combat.return_value = False
+            self.task._in_combat = False
+        with patch.object(AdaptiveCombatSession, 'start_monitor'), \
+                patch.object(AdaptiveCombatSession, 'perform', autospec=True, side_effect=finish) as perform:
+            self.assertTrue(self.task.combat_once())
+            perform.assert_called_once()
+        self.task.switch_healer.assert_called_once()
+        self.assertIsNone(self.task._shared_rotation_session)
 
     def test_sleep_restores_skip_flag_after_disable(self):
         char = BaseChar(self.task, 0)

@@ -13,6 +13,10 @@ from src.char.BaseChar import SwitchPriority, dot_color  # noqa
 from src.char.CharFactory import get_char_by_pos
 from src.combat.CombatCheck import CombatCheck
 from src.task.BaseWWTask import isolate_white_text_to_black, isolate_dim_text_to_black, binarize_for_matching
+from src.task.adaptive_combat import (AdaptiveCombatSession, FARM_SETTING, SCOPE_SETTING,
+                                      SCOPE_OFF, SCOPE_OPTIONS, SCOPE_BOSSES, StageContinuity, scope_applies, select_rotation)
+from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
+from src.task.toa_team_rotation import RotationIncomplete
 
 logger = Logger.get_logger(__name__)
 cd_regex = re.compile(r'\d{1,2}\.\d')
@@ -77,8 +81,146 @@ class BaseCombatTask(CombatCheck):
         self.char_texts = ['char_1_text', 'char_2_text', 'char_3_text']
         self.add_text_fix({'Ｅ': 'e'})
         self.use_liberation = True
+        self._shared_rotation_session = None
         # 由副本恢复循环维护: 本轮从信标直接进本时, 退本即回到信标并自动回血
         self.realm_entry_at_heal_point = False
+
+    def _adaptive_on_demand_config(self):
+        # Explicit second opt-in: farming/task ownership never changes just
+        # because the Auto Combat trigger's manual-entry mode is enabled.
+        from src.task.AutoCombatTask import AutoCombatTask
+        try:
+            if getattr(self, 'executor', None) is None:
+                return None
+            config_task = self.get_task_by_class(AutoCombatTask)
+            config = config_task.config if config_task else None
+        except (AttributeError, KeyError):
+            return None
+        if (config is not None and config.get(FARM_SETTING, False) is True
+                and config.get(SCOPE_SETTING, SCOPE_OFF) in SCOPE_OPTIONS[1:]):
+            return config
+        return None
+
+    def _begin_shared_rotation(self, config):
+        scope = config.get(SCOPE_SETTING, SCOPE_OFF) if config is not None else SCOPE_OFF
+        if scope not in SCOPE_OPTIONS[1:] or not self._in_combat:
+            return False
+        # Recognition is performed by CombatCheck/load_chars first. Never
+        # begin on a challenge selection screen, loading screen or old party.
+        self.next_frame()
+        visible, index, count = self.in_team()
+        char = self.get_current_char()
+        if (not visible or char is None or index != char.index or count != len(self.chars)
+                or self.find_one('revive_confirm_hcenter_vcenter', threshold=.8)
+                or not self.in_combat()):
+            return False
+        if scope == SCOPE_BOSSES:
+            in_world = bool(self.in_world())
+            # Existing boss markers; the original top-of-screen boss HP box
+            # provides an additional positive signal for world bosses.
+            boss = bool(self.is_boss()) if in_world else False
+            if in_world and not boss:
+                boss = bool(self.has_health_bar() and self.boss_health_box is not None)
+            stage = getattr(self, '_adaptive_stage', None)
+            timed = isinstance(stage, StageContinuity) and stage.sample(self)
+            if not scope_applies(scope, in_world=in_world, boss=boss, timed=timed):
+                return False
+        profile = select_rotation(self)
+        if profile is None:
+            self.log_info('Adaptive combat: roster not recognized; retaining original Auto Combat.')
+            return False
+        session = AdaptiveCombatSession(self, profile, scope)
+        self._shared_rotation_session = session
+        try:
+            session.start()
+        except BaseException:
+            self._finish_shared_rotation()
+            raise
+        return True
+
+    def _finish_shared_rotation(self):
+        session = getattr(self, '_shared_rotation_session', None)
+        if session is not None:
+            try:
+                session.close()
+            finally:
+                self._shared_rotation_session = None
+
+    def _perform_combat_field(self):
+        session = getattr(self, '_shared_rotation_session', None)
+        if session is not None:
+            return session.perform()
+        return self.get_current_char().perform()
+
+    def _rotation_ready(self, guided_wait=False):
+        session = getattr(self, '_shared_rotation_session', None)
+        return session is not None and session.ready(guided_wait=guided_wait)
+
+    def manual_defense_enabled(self):
+        return getattr(self, '_shared_rotation_session', None) is not None and self._in_combat
+
+    def _shared_native_profile(self):
+        session = getattr(self, '_shared_rotation_session', None)
+        profile = session.active_profile if session is not None else None
+        return profile if isinstance(profile, AdaptiveTeamRotation) and profile.native_running else None
+
+    def _shared_native_checkpoint(self):
+        stage = getattr(self, '_adaptive_stage', None)
+        profile = self._shared_native_profile()
+        if profile is None and not isinstance(stage, StageContinuity):
+            return
+        if self.in_liberation:
+            return
+        if isinstance(stage, StageContinuity) and stage.first_seen is not None and self._in_combat:
+            stage.sample(self)
+            if stage.ended:
+                raise RotationIncomplete('adaptive combat: stage timer expired')
+        if profile is None:
+            return
+        profile.check_native_deadline()
+        if not self.skip_combat_check and self._in_combat:
+            session = self._shared_rotation_session
+            visible, index, count = self.in_team()
+            if (not session.same_party() or
+                    (visible and (count != len(session.signature) or index != profile.native_actor.index))):
+                raise RotationIncomplete('adaptive combat: native actor or party changed')
+
+    def mouse_down(self, *args, **kwargs):
+        profile = self._shared_native_profile()
+        if profile is not None:
+            profile.native_mouse = (args, kwargs)
+        return super().mouse_down(*args, **kwargs)
+
+    def mouse_up(self, *args, **kwargs):
+        result = super().mouse_up(*args, **kwargs)
+        profile = self._shared_native_profile()
+        if profile is not None:
+            profile.native_mouse = None
+        return result
+
+    def send_key_down(self, key, *args, **kwargs):
+        profile = self._shared_native_profile()
+        if profile is not None:
+            profile.native_keys.add(key)
+        return super().send_key_down(key, *args, **kwargs)
+
+    def send_key_up(self, key, *args, **kwargs):
+        result = super().send_key_up(key, *args, **kwargs)
+        profile = self._shared_native_profile()
+        if profile is not None:
+            profile.native_keys.discard(key)
+        return result
+
+    def _release_adaptive_native_inputs(self, profile):
+        # Release only native-pass holds, including on disable/timeout.
+        try:
+            if profile.native_mouse is not None:
+                super().mouse_up()
+                profile.native_mouse = None
+        finally:
+            for key in tuple(profile.native_keys):
+                super().send_key_up(key)
+                profile.native_keys.discard(key)
 
     def reset_combat_state(self, reason='combat reset'):
         self.reset_to_false(reason)
@@ -431,7 +573,7 @@ class BaseCombatTask(CombatCheck):
         self._abyss_timer_value = None
         for item in self.ocr(box=box):
             text = unicodedata.normalize('NFKC', item.name).strip()
-            if match := re.fullmatch(r'(\d{1,2}):([0-5]\d)(?:[:.](\d{1,2}))?', text):
+            if match := re.fullmatch(r'(\d{1,2})\s*:\s*([0-5]\d)(?:\s*[:.]\s*(\d{1,2}))?', text):
                 fraction = int(match[3]) / 10 ** len(match[3]) if match[3] else 0
                 self._abyss_timer_value = int(match[1]) * 60 + int(match[2]) + fraction
                 break
@@ -620,16 +762,27 @@ class BaseCombatTask(CombatCheck):
             wait_combat_time (int, optional): 等待进入战斗状态的超时时间 (秒)。默认为 200。
             raise_if_not_found (bool, optional): 如果未找到战斗状态是否抛出异常。默认为 True。
         """
+        result = None
         if wait_combat_time > 0:
             result = self.wait_combat(target=target, time_out=wait_combat_time, raise_if_not_found=raise_if_not_found)
-        if self.switch_healer_enabled():
+        adaptive_config = self._adaptive_on_demand_config()
+        if adaptive_config is None and self.switch_healer_enabled():
             self.load_chars()
             self.switch_healer()
+        first_field = True
         self.info['Combat Count'] = self.info.get('Combat Count', 0) + 1
         try:
             while self.in_combat():
                 logger.debug(f'combat_once loop {self.chars}')
-                self.get_current_char().perform()
+                if first_field and adaptive_config is not None:
+                    armed = self._begin_shared_rotation(adaptive_config)
+                    if not self._in_combat:
+                        break
+                    if not armed and self.switch_healer_enabled():
+                        self.load_chars()
+                        self.switch_healer()
+                first_field = False
+                self._perform_combat_field()
             revive_popup = 'revive_confirm_hcenter_vcenter'
             if self.find_one(revive_popup, threshold=0.8) and not self.in_team()[0]:
                 self.next_frame()
@@ -639,6 +792,14 @@ class BaseCombatTask(CombatCheck):
             raise e
         except NotInCombatException as e:
             logger.info(f'combat_once out of combat break {e}')
+        except RotationIncomplete as e:
+            # The original task owns success/reward handling; never report a
+            # protected or unverified active fight as a completed encounter.
+            if self._in_combat:
+                raise
+            logger.info(f'adaptive combat ended: {e}')
+        finally:
+            self._finish_shared_rotation()
         self.combat_end()
         if self.switch_healer_enabled():
             self.switch_healer()
@@ -793,6 +954,9 @@ class BaseCombatTask(CombatCheck):
             self.support_chain_without_intro = getattr(self, 'support_chain_without_intro', 0) + 1
 
     def _choose_switch_target(self, current_char, has_intro, target_low_con=False):
+        session = getattr(self, '_shared_rotation_session', None)
+        if session is not None and session.active_profile is not None:
+            return session.choose_target(current_char, has_intro)
         candidates = [
             char for char in self.chars
             if char is not None and char != current_char
@@ -862,9 +1026,29 @@ class BaseCombatTask(CombatCheck):
 
     def _switch_transition_ready(self, current_char, switch_to, has_intro, started_at, in_team=None):
         """Optional task-specific gate; False means refresh a frame without input."""
+        session = getattr(self, '_shared_rotation_session', None)
+        if session is not None and session.active_profile is not None:
+            return session.transition_ready(current_char, switch_to, has_intro, started_at, in_team)
         return True
 
     def switch_next_char(self, current_char, post_action=None, free_intro=False, target_low_con=False):
+        session = getattr(self, '_shared_rotation_session', None)
+        profile = session.active_profile if session is not None else None
+        if profile is None:
+            return self._generic_switch_next_char(current_char, post_action, free_intro, target_low_con)
+        if isinstance(profile, AdaptiveTeamRotation) and profile.native_running:
+            profile.capture_native_switch(current_char)
+            return
+        try:
+            session.prepare_switch(current_char)
+            # Native free_intro and early switch requests are advisory. The
+            # existing switch transaction still verifies the real slot.
+            self._generic_switch_next_char(current_char, post_action, False, target_low_con)
+            session.finish_switch()
+        finally:
+            session.clear_switch()
+
+    def _generic_switch_next_char(self, current_char, post_action=None, free_intro=False, target_low_con=False):
         """切换到下一个最优角色。
 
         Args:
@@ -1093,6 +1277,7 @@ class BaseCombatTask(CombatCheck):
             timeout (float): 休眠的秒数。
             check_combat (bool, optional): 是否在休眠前检查战斗状态。默认为 True。
         """
+        self._shared_native_checkpoint()
         if self.skip_combat_check:
             return
         # self.log_debug(f'sleep_check {self._in_combat}')
@@ -1103,6 +1288,7 @@ class BaseCombatTask(CombatCheck):
 
     def check_combat(self):
         """检查当前是否处于战斗状态, 如果不是则抛出异常。"""
+        self._shared_native_checkpoint()
         if self.skip_combat_check:
             return
         if self._in_combat and not self.in_combat():

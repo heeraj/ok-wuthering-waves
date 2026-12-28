@@ -1,0 +1,276 @@
+"""Headless tests for shared, already-entered combat sessions."""
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from src.task.adaptive_combat import (
+    AdaptiveCombatSession, SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL,
+    scope_applies, select_rotation, StageContinuity,
+)
+from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
+from src.task.toa_character_profiles import FACTORY_DEFAULTS
+from src.task.toa_guided_rotation import CARLOTTA_PROFILE, CARTETHYIA_PROFILE
+from src.task.toa_team_rotation import AugustaTeamRotation, RotationIncomplete
+from src.task.toa_manual_defense import DefenseInputs
+from src.task.toa_universal_rotation import UniversalTeamRotation
+
+
+def task_with(*names, active=0):
+    task = Mock()
+    task._in_combat = True
+    task.in_combat.return_value = True
+    task.in_team.return_value = (True, active, len(names))
+    task.find_one.return_value = None
+    task.find_feature.return_value = None
+    task.use_liberation = False
+    task.esc_count = 0
+    task.info = {}
+    task.key_config = {}
+    task.config = {'Auto Target': False}
+    task.get_current_con.return_value = 1
+    task.chars = []
+    for i, name in enumerate(names):
+        c = Mock()
+        c.name, c.index = name, i
+        c.display_name = name
+        c.char_type, _, c.buff_time = FACTORY_DEFAULTS.get(name, ('MainDps', None, 14))
+        c.confidence = .95
+        c.has_intro = False
+        c.get_switch_priority.return_value = 200
+        c.healer_full_con_switch_locked.return_value = False
+        c.click_echo.return_value = True
+        c.last_res = c.last_liberation = c.last_echo = -1
+        task.chars.append(c)
+    task.get_current_char.return_value = task.chars[active]
+    task._rotation_ready.return_value = True
+    return task
+
+
+class TestAdaptiveCombatScope(unittest.TestCase):
+    def test_off_defaults_and_unknown_setting(self):
+        for world, boss in ((True, True), (False, True), (True, False), (False, False)):
+            for scope in (SCOPE_OFF, None, 'invalid'):
+                self.assertFalse(scope_applies(scope, in_world=world, boss=boss))
+            self.assertTrue(scope_applies(SCOPE_ALL, in_world=world, boss=boss))
+
+    def test_boss_scope_keeps_small_world_fights_fast(self):
+        self.assertFalse(scope_applies(SCOPE_BOSSES, in_world=True, boss=False))
+        self.assertTrue(scope_applies(SCOPE_BOSSES, in_world=True, boss=True))
+        self.assertTrue(scope_applies(SCOPE_BOSSES, in_world=False, boss=False))
+
+    def test_dedicated_profiles_do_not_replay_tower_openers(self):
+        task = task_with('Augusta', 'Iuno', 'ShoreKeeper', active=1)
+        profile = select_rotation(task)
+        self.assertIsInstance(profile, AugustaTeamRotation)
+        self.assertFalse(profile.opener_pending)
+        task = task_with('Carlotta', 'Mornye', 'Zhezhi', active=1)
+        profile = select_rotation(task)
+        self.assertIsInstance(profile, AdaptiveTeamRotation)
+        self.assertEqual(profile.profile, CARLOTTA_PROFILE)
+        self.assertFalse(profile.opener_pending)
+
+    def test_rover_specific_profile_only_when_element_known(self):
+        task = task_with('Cartethyia', 'Rover')
+        self.assertIsInstance(select_rotation(task), UniversalTeamRotation)
+        task.chars[1].display_name = 'Rover: Havoc'
+        self.assertIsInstance(select_rotation(task), UniversalTeamRotation)
+        task.chars[1].display_name = 'Rover: Aero'
+        self.assertEqual(select_rotation(task).profile, CARTETHYIA_PROFILE)
+
+    def test_unknown_or_duplicate_party_never_arms_adaptive(self):
+        for names in (('BaseChar', 'Verina'), ('Verina', 'Verina')):
+            self.assertIsNone(select_rotation(task_with(*names)))
+        self.assertIsInstance(select_rotation(task_with('Jiyan', 'Mortefi', 'Verina')),
+                              UniversalTeamRotation)
+
+
+class TestStageContinuity(unittest.TestCase):
+    def test_timed_challenge_selects_adaptive_even_with_world_icon(self):
+        self.assertTrue(scope_applies(SCOPE_BOSSES, in_world=True, boss=False, timed=True))
+
+    def test_wave_gap_can_wait_without_inventing_a_timer(self):
+        stage = StageContinuity()
+        self.assertFalse(stage.can_wait(100))
+        stage.observe(180, True, 100)
+        self.assertTrue(stage.can_wait(103))
+        stage.observe(None, False, 104)
+        self.assertTrue(stage.can_wait(105))
+        self.assertFalse(stage.can_wait(107))
+        stage.observe(173, True, 108)
+        self.assertTrue(stage.can_wait(109))
+
+    def test_frozen_and_hidden_party_evidence_expires(self):
+        stage = StageContinuity()
+        stage.observe(150, True, 100)
+        stage.observe(150, True, 119)
+        self.assertFalse(stage.can_wait(121))
+        stage.observe(149, False, 122)
+        self.assertFalse(stage.can_wait(122))
+
+    def test_two_zero_reads_required_and_normal_zero_ignored(self):
+        stage = StageContinuity()
+        stage.observe(0, True, 100)
+        self.assertFalse(stage.ended)
+        stage.observe(85, True, 101)
+        stage.observe(0, True, 102)
+        self.assertFalse(stage.ended)
+        stage.observe(84, True, 103)
+        stage.observe(0, True, 104)
+        self.assertFalse(stage.ended)
+        stage.observe(0, True, 104.5)
+        self.assertTrue(stage.ended)
+        self.assertFalse(stage.can_wait(105))
+
+
+class TestAdaptiveCombatSession(unittest.TestCase):
+    def fixture(self):
+        task = task_with('Jiyan', 'Mortefi', 'Verina', active=1)
+        profile = select_rotation(task)
+        session = AdaptiveCombatSession(task, profile, SCOPE_ALL)
+        task._shared_rotation_session = session
+        return task, profile, session
+
+    def test_start_uses_current_actor_and_restores_liberation_setting(self):
+        task, profile, session = self.fixture()
+        with patch.object(session, 'start_monitor'), patch.object(profile, 'perform') as perform:
+            session.start()
+            self.assertTrue(task.use_liberation)
+            self.assertEqual(task.esc_count, 1)
+            session.perform()
+            perform.assert_called_once_with(task.chars[1])
+            task.send_key.assert_not_called()
+        session.close()
+        self.assertFalse(task.use_liberation)
+        self.assertEqual(task.esc_count, 0)
+
+    def test_no_timer_or_world_gate_required(self):
+        task, _, session = self.fixture()
+        self.assertTrue(session.ready())
+        task.get_abyss_remaining_time.assert_not_called()
+        task.in_world.assert_not_called()
+
+    def test_end_roster_loss_and_revive_stop_actions(self):
+        task, profile, session = self.fixture()
+        with patch.object(profile, 'perform') as perform:
+            task._in_combat = False
+            with self.assertRaises(RotationIncomplete):
+                session.perform()
+            task._in_combat = True
+            task.chars[2].name = 'Baizhi'
+            with self.assertRaises(RotationIncomplete):
+                session.perform()
+            task.chars[2].name = 'Verina'
+            task.find_one.return_value = True
+            with self.assertRaises(RotationIncomplete):
+                session.perform()
+            perform.assert_not_called()
+
+    def test_party_hud_flicker_reacquires_without_input(self):
+        task, _, session = self.fixture()
+        task.in_team.side_effect = [(False, -1, 0), (True, 1, 3)]
+        self.assertTrue(session.ready(guided_wait=True))
+        task.send_key.assert_not_called()
+        task.click.assert_not_called()
+
+    def test_actual_manual_slot_not_matching_cache_never_attacks(self):
+        task, profile, session = self.fixture()
+        task.in_team.return_value = True, 0, 3
+        with patch.object(profile, 'perform') as perform:
+            with self.assertRaises(RotationIncomplete):
+                session.perform()
+            perform.assert_not_called()
+
+    def test_recovery_returns_to_same_field_without_reset(self):
+        task, profile, session = self.fixture()
+        with patch.object(profile, 'perform', side_effect=RotationIncomplete('missed skill')), \
+                patch.object(profile, 'recover', return_value=True) as recover:
+            session.perform()
+        recover.assert_called_once_with(task.chars[1])
+        self.assertFalse(session.degraded)
+
+    def test_verified_safe_failure_falls_back_once_for_entire_fight(self):
+        task, profile, session = self.fixture()
+        with patch.object(profile, 'perform', side_effect=RotationIncomplete('stalled')), \
+                patch.object(profile, 'recover', return_value=False), \
+                patch.object(profile, 'protected_for_fallback', return_value=False):
+            session.perform()
+        self.assertTrue(session.degraded)
+        self.assertIsNone(session.active_profile)
+        session.perform()
+        task.chars[1].perform.assert_called_once()
+        task.chars[2].name = 'Baizhi'
+        with self.assertRaises(RotationIncomplete):
+            session.perform()
+        task.chars[1].perform.assert_called_once()
+
+    def test_protected_phase_never_falls_back_blindly(self):
+        task, profile, session = self.fixture()
+        with patch.object(profile, 'perform', side_effect=RotationIncomplete('stalled')), \
+                patch.object(profile, 'recover', return_value=False), \
+                patch.object(profile, 'protected_for_fallback', return_value=True):
+            with self.assertRaisesRegex(RotationIncomplete, 'protected phase'):
+                session.perform()
+        self.assertFalse(session.degraded)
+        task.chars[1].perform.assert_not_called()
+
+    def test_switch_does_not_force_intro_and_checks_full_ring_twice(self):
+        task, profile, session = self.fixture()
+        actor, recipient = task.chars[1], task.chars[0]
+        with patch.object(profile, 'prepare_handoff'), patch.object(profile, 'next_target', return_value=recipient):
+            task.get_current_con.side_effect = [1, .7]
+            with self.assertRaisesRegex(RotationIncomplete, 'not confirmed'):
+                session.prepare_switch(actor)
+            self.assertIsNone(session.target)
+            task.get_current_con.side_effect = None
+            task.get_current_con.return_value = 1
+            session.prepare_switch(actor)
+        self.assertIs(session.choose_target(actor, True), recipient)
+        with self.assertRaises(RotationIncomplete):
+            session.choose_target(actor, False)
+        with self.assertRaises(RotationIncomplete):
+            session.finish_switch()
+        task.get_current_char.return_value = recipient
+        recipient.has_intro = True
+        session.finish_switch()
+        session.clear_switch()
+        self.assertIsNone(session.target)
+
+    def test_locked_recipient_and_switch_timeout(self):
+        task, profile, session = self.fixture()
+        actor, recipient = task.chars[1], task.chars[0]
+        recipient.get_switch_priority.return_value = 0
+        with patch.object(profile, 'prepare_handoff'), patch.object(profile, 'next_target', return_value=recipient):
+            with self.assertRaisesRegex(RotationIncomplete, 'locked'):
+                session.prepare_switch(actor)
+        session.source, session.target = actor, recipient
+        with self.assertRaises(RotationIncomplete):
+            session.transition_ready(actor, recipient, True, time.time() - 20)
+
+    def test_switch_hud_loss_wait_and_unexpected_slot_refused(self):
+        task, _, session = self.fixture()
+        actor, recipient = task.chars[1], task.chars[0]
+        session.source, session.target = actor, recipient
+        task.in_team.return_value = False, -1, 0
+        self.assertFalse(session.transition_ready(actor, recipient, True, time.time()))
+        task.in_team.return_value = True, 2, 3
+        with self.assertRaisesRegex(RotationIncomplete, 'unexpected slot'):
+            session.transition_ready(actor, recipient, True, time.time())
+
+    def test_dodge_telemetry_is_only_input_counts(self):
+        task, _, session = self.fixture()
+        monitor = Mock()
+        monitor.drain.return_value = (DefenseInputs(2, 3), False)
+        with patch('src.task.adaptive_combat.ManualDefenseMonitor.for_interaction',
+                   return_value=(monitor, '')):
+            session.start()
+        session.close()
+        monitor.start.assert_called_once()
+        monitor.stop.assert_called_once()
+        self.assertEqual(task.info['Manual Dodge Inputs'], 2)
+        self.assertEqual(task.info['Manual Attack / Parry Inputs'], 3)
+        task.send_key.assert_not_called()
+        task.click.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

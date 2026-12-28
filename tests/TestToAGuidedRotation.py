@@ -68,7 +68,7 @@ class TestToAGuidedRotation(unittest.TestCase):
 
     def test_each_optional_support_is_detected_in_any_party_order(self):
         from itertools import permutations
-        for support in ('Baizhi', 'Verina', 'ShoreKeeper'):
+        for support in ('Baizhi', 'Verina', 'ShoreKeeper', 'Douling'):
             for party in permutations(('Sanhua', 'Lingyang', support)):
                 with self.subTest(party=party):
                     self.party(LINGYANG_PROFILE, party)
@@ -80,6 +80,43 @@ class TestToAGuidedRotation(unittest.TestCase):
                         current = self.select(source)
                         self.assertEqual(self.profile.next_target(current, True).name, dest)
                         self.assertIs(self.profile.next_target(current, False), current)
+
+    def test_buling_requires_both_pairs_and_full_concerto(self):
+        self.party(CARLOTTA_CORE_PROFILE, ('Douling', 'Zhezhi', 'Carlotta'))
+        char = self.select('Douling')
+        self.task.get_current_con.return_value = 1
+        char.gua.side_effect = ['GZZZ', 'GZZZ', 'GZ', 'GZ']
+        self.profile._buling_support_step(char)
+        self.assertEqual(self.profile.buling_pairs, {'same'})
+        char.click_liberation.assert_not_called()
+        self.assertFalse(self.profile.ready)
+        char.gua.side_effect = ['GZ', 'GZ', '', '']
+        self.profile._buling_support_step(char)
+        self.assertEqual(self.profile.buling_pairs, {'same', 'mixed'})
+        self.profile._buling_support_step(char)
+        char.click_liberation.assert_called_once()
+        self.assertFalse(self.profile.ready)
+        self.profile._buling_support_step(char)
+        self.assertTrue(self.profile.ready)
+        self.assertEqual(self.task.mouse_down.call_count, 2)
+        self.assertEqual(self.task.mouse_up.call_count, 2)
+
+    def test_buling_unknown_or_single_trigram_never_charges(self):
+        self.party(LINGYANG_PROFILE, ('Douling', 'Sanhua', 'Lingyang'))
+        char = self.select('Douling')
+        for row in ('', 'G', '?Z'):
+            char.gua.return_value = row
+            self.profile._buling_support_step(char)
+        self.task.mouse_down.assert_not_called()
+        char.click_liberation.assert_not_called()
+        self.assertFalse(self.profile.ready)
+
+    def test_buling_changed_row_does_not_charge(self):
+        self.party(LINGYANG_PROFILE, ('Douling', 'Sanhua', 'Lingyang'))
+        char = self.select('Douling')
+        char.gua.side_effect = ['GZZZ', 'Z']
+        self.profile._buling_support_step(char)
+        self.task.mouse_down.assert_not_called()
 
     def test_unsupported_third_or_missing_core_is_rejected(self):
         for names in (('Sanhua', 'Lingyang', 'Mornye'), ('Sanhua', 'Verina', 'Baizhi'),

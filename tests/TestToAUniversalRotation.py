@@ -38,6 +38,8 @@ class TestUniversalPlanner(unittest.TestCase):
             ('Verina', 'Yinlin', 'Xiangliyao'),
             ('ShoreKeeper', 'Ciaccona', 'Cartethyia'),
             ('Verina', 'Cantarella', 'Phrolova'),
+            ('Douling', 'Zhezhi', 'Jinhsi'),
+            ('Douling', 'Iuno', 'Augusta'),
         ):
             for perm in itertools.permutations(order):
                 self.assertEqual(plan_party(roster(*perm)).order, order)

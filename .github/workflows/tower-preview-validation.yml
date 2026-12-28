@@ -44,8 +44,14 @@ jobs:
       - name: Run manual defense input telemetry tests
         run: python -u -m unittest discover -s tests -p "TestToAManualDefense.py"
 
+      - name: Run shared adaptive session tests
+        run: python -u -m unittest discover -s tests -p "TestAdaptiveCombatSession.py"
+
       - name: Install pinned runtime dependencies
         run: python -m pip install -r requirements.txt
 
       - name: Run Tower task tests with installed framework
         run: python -u run_test.py tests/TestTowerOfAdversityTask.py
+
+      - name: Run Auto Combat trigger integration tests
+        run: python -u run_test.py tests/TestAutoCombatTask.py

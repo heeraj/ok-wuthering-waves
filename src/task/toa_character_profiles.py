@@ -135,8 +135,8 @@ PREFERRED_TARGETS = {
 }
 # Known team-wide buffs deserve an early turn. This is deliberately not
 # inferred for every factory healer (e.g. Cantarella has a targeted Outro).
-TEAM_BUFFERS = frozenset(('ShoreKeeper', 'Verina', 'Baizhi'))
-GUIDED_ACTORS = frozenset(('ShoreKeeper', 'Verina', 'Baizhi', 'Mornye', 'Lingyang'))
+TEAM_BUFFERS = frozenset(('ShoreKeeper', 'Verina', 'Baizhi', 'Douling'))
+GUIDED_ACTORS = frozenset(('ShoreKeeper', 'Verina', 'Baizhi', 'Mornye', 'Lingyang', 'Douling'))
 HYBRID_ACTORS = frozenset(('Sanhua', 'Zhezhi', 'Carlotta', 'Cartethyia', 'Chisa', 'YangYangSp'))
 
 

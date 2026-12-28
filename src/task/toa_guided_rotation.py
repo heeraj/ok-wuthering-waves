@@ -25,7 +25,7 @@ GUIDED_ORDERS = {
     XUANLING_PROFILE: ('Chisa', 'YangYangSp'),
 }
 GUIDED_OPENERS = {LINGYANG_PROFILE: 'Sanhua', CARLOTTA_PROFILE: 'Carlotta'}
-UNIVERSAL_SUPPORTS = frozenset(('Baizhi', 'Verina', 'ShoreKeeper'))
+UNIVERSAL_SUPPORTS = frozenset(('Baizhi', 'Verina', 'ShoreKeeper', 'Douling'))
 # Additional two-resonator cores can opt into the same support policies.
 OPTIONAL_SUPPORT_CORES = frozenset((LINGYANG_PROFILE, CARLOTTA_CORE_PROFILE,
                                     CARTETHYIA_PROFILE, XUANLING_PROFILE))
@@ -216,6 +216,8 @@ class GuidedTeamRotation:
         self.rover_forte_seen = False
         self.echo_requested = False
         self.support_built = False
+        self.buling_pairs = set()
+        self.buling_build_rounds = 0
         self.support_basic_time = 0.0
         self.support_forte_attempted = False
         char.last_perform = time.time()
@@ -350,6 +352,73 @@ class GuidedTeamRotation:
                 return
             char.sleep(.2)
         raise RotationIncomplete('Carlotta opener: Substance/cooldown not observed; no early swap')
+
+    def _buling_support_step(self, char):
+        """Build both trigram pair types before Harmony; no blind charged attacks."""
+        con = self._con(char)
+        if self.lib_count and len(self.buling_pairs) == 2 and con == 1:
+            self.ready = True
+            return
+        if len(self.buling_pairs) == 2 and not self.lib_count:
+            if self._lib(char):
+                return
+            # Missing Resonance Energy is distinct from Concerto; build
+            # energy using safe normals and available skill rather than swap.
+            self._basic(char, .8)
+            self.skill_requested |= self._skill(char)
+            return
+        if self.lib_count:
+            self._basic(char, .65)
+            self.skill_requested |= self._skill(char)
+            return
+
+        gua = char.gua()
+        if (isinstance(gua, str) and 2 <= len(gua) <= 4
+                and set(gua) <= {'G', 'Z'}
+                and (len(gua) == 4 or self.buling_pairs or self.buling_build_rounds >= 2)):
+            self.task.next_frame()
+            self._guard(char)
+            if char.gua() == gua:
+                possible = {'same' if pair[0] == pair[1] else 'mixed'
+                            for pair in (gua[:2], gua[-2:])}
+                if possible - self.buling_pairs or len(gua) == 4:
+                    self.task.mouse_down()
+                    after = gua
+                    try:
+                        deadline = time.monotonic() + 1.15
+                        for _ in range(30):
+                            char.sleep(.045)
+                            self.task.next_frame()
+                            self._guard(char)
+                            after = char.gua()
+                            # Immediately release on consumption, unknown HUD,
+                            # or fewer than two trigrams, even on misread.
+                            if after != gua or time.monotonic() >= deadline:
+                                break
+                    finally:
+                        self.task.mouse_up()
+                    self.task.next_frame()
+                    self._guard(char)
+                    # Do not assume the gauge grows in a specific direction.
+                    # Infer the removed pair only from the stable residual row.
+                    removed = set()
+                    if after == gua[2:]:
+                        removed.add('same' if gua[0] == gua[1] else 'mixed')
+                    if after == gua[:-2]:
+                        removed.add('same' if gua[-2] == gua[-1] else 'mixed')
+                    if len(removed) == 1 and char.gua() == after:
+                        pair_type = removed.pop()
+                        self.buling_pairs.add(pair_type)
+                        self.support_forte_attempted = True
+                        self.task.log_info(f'Buling: {pair_type} pair consumed (HUD inference); '
+                                           f'pair types={sorted(self.buling_pairs)}')
+                    return
+        # Existing normal/skill chain produces four trigrams when all hits
+        # connect. Always re-read the row; interruption can change its order.
+        self._basic(char, 1.2)
+        self.skill_requested |= self._skill(char)
+        self._basic(char, 1.0)
+        self.buling_build_rounds += 1
 
     def _sanhua_step(self, char):
         # Ice creation before release; use the existing timing calibration
@@ -740,6 +809,7 @@ class GuidedTeamRotation:
                 'Mornye': self._mornye_step, 'Zhezhi': self._zhezhi_step,
                 'Carlotta': self._carlotta_step, 'ShoreKeeper': self._shorekeeper_support_step,
                 'Verina': self._verina_support_step, 'Baizhi': self._baizhi_support_step,
+                'Douling': self._buling_support_step,
                 'Chisa': self._chisa_step, 'YangYangSp': self._xuanling_step,
                 'Rover': self._rover_step, 'Cartethyia': self._cartethyia_step}
 
@@ -749,9 +819,13 @@ class GuidedTeamRotation:
                 self.lion_steps, self.support_built, self.support_forte_attempted,
                 self.carlotta_burst_requests, self.carlotta_burst_finished,
                 self.cart_transformed, self.cart_final_requested, self.cart_final_seen,
-                self.xuanling_stance_steps, self.xuanling_heavy_steps, self.rover_forte_seen)
+                self.xuanling_stance_steps, self.xuanling_heavy_steps, self.rover_forte_seen,
+                len(self.buling_pairs))
 
     def _protected_burst(self, char):
+        if char.name == 'Douling':
+            return bool(self.buling_pairs and not self.lib_count
+                        and time.monotonic() - self.started < 24)
         if char.name == 'Carlotta':
             return bool(self.lib_count and not self.carlotta_burst_finished
                         and self.carlotta_burst_started is not None

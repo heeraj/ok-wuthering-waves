@@ -551,3 +551,57 @@ with roster/build and stage. Offline tests exercise all 1,711 distinct pairs,
 representative triples and slot permutations, invalid parties, full-ring
 handoff gates, native timeouts and protected phases; the Windows integration
 suite also checks catalog completeness and pre-start selection.
+
+## Shared adaptive combat (endgame and world)
+
+With OK-WW stopped, update the preview files together. Under **Triggers →
+Auto Combat → Settings**, set **Adaptive Team Rotation**:
+
+- `Off`: unchanged original Auto Combat.
+- `Bosses and instances`: adaptive for a detected boss, timed stage or
+  non-world combat HUD; regular world mobs keep the existing fast combat.
+- `All combat`: adaptive for every recognized encounter.
+
+The separate **Adaptive in on-demand combat tasks** switch is off by
+default. Enable it to use the scope in existing tasks that call
+`BaseCombatTask.combat_once`. Tower's assisted task still has its own
+profile/settings and attempt verifier; manually entered Tower fights can
+instead use the Auto Combat trigger. Do not run competing combat tasks.
+Stage selection, reward collection and mode-specific navigation are not
+changed. Manually enter Whimpering Wastes, a weekly boss, or another
+combat stage and start the encounter. The equipped team is recognized;
+exact supported profiles are preferred, otherwise the universal planner
+uses registered characters and native/guided routines. No pre-fight
+Tower opener is replayed when Auto Combat takes over.
+
+For a recognized top-center countdown, the trigger waits read-only
+between waves, rechecks the party on next enemy detection, and stops on
+confirmed timer expiry or disappearance of encounter evidence. Other
+layouts still rely on the original combat detector. Score or result UI
+for every endgame mode has not been calibrated. Recovery rechecks
+the active actor, resources and protected bursts; if safe it falls back
+to native combat rather than ending the task on a failed rotation.
+Uncertain party/HUD or protected phase may pause for manual control.
+Disable/re-enable Auto Combat after correcting the issue. Manual dodge
+and parry remain player-controlled; foreground manual-input telemetry
+is observational, not proof of a successful defense.
+
+### Buling (internal name Douling)
+
+Buling is planned as a team-wide support, usable in the optional healer
+slot of guided cores as well as in universal teams. The guided policy
+builds Trigrams with normal attacks and Skill, verifies the row twice
+before a held attack, checks for consumption of both a matching pair
+and a mixed pair, then requests Liberation and waits for full Concerto
+before the planned Outro. Unknown/fewer-than-two Trigrams never permit
+a charged attack; the native fallback is guarded against the same
+self-damage risk. Pair consumption is a HUD inference, not confirmation
+of Harmony or the buff. Exact animation timings, weapon/Sequence and
+different resolutions still need live calibration. Prydwen reference:
+https://www.prydwen.gg/wuthering-waves/characters/buling
+
+Test Buling / Zhezhi / Carlotta or Buling / Sanhua / Lingyang first;
+Buling / Iuno / Augusta also has a universal plan. These are usable
+rotation candidates, not measured optimal teams. Observe both enhanced
+heavy attacks, Harmony, Echo and full-Concerto Outro. Send the combat
+log if the row fails to be detected or the engine pauses.
