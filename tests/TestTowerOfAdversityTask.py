@@ -400,11 +400,49 @@ class TestTowerOfAdversityTask(unittest.TestCase):
                 self.task.send_key.assert_called_once_with('f')
                 self.task._run_tower_combat.assert_called_once()
 
-    def test_duo_with_healer_rejects_wrong_starter_or_count(self):
-        for opener, count in [('Sanhua', 3), ('Verina', 2)]:
-            with self.subTest(opener=opener, count=count):
+    def test_duo_with_healer_auto_selects_baizhi_before_start(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua', ('Sanhua', 'Lingyang', 'Baizhi'))
+        baizhi = self.task.chars[2]
+        def on_key(key):
+            if key == 3:
+                self.task.in_team.return_value = (True, 2, 3)
+                self.task.get_current_char.return_value = baizhi
+        self.task.send_key.side_effect = on_key
+        self.task.wait_until = Mock(side_effect=lambda observe, **kw: observe())
+        def combat():
+            self.assertEqual(self.task._toa_team_rotation.order, ('Baizhi', 'Sanhua', 'Lingyang'))
+        self.task._run_tower_combat.side_effect = combat
+        self.task._run_attempt(True)
+        self.assertEqual([call.args for call in self.task.send_key.call_args_list], [(3,), ('f',)])
+        self.task._run_tower_combat.assert_called_once()
+
+    def test_duo_wrong_starter_does_not_start_if_slot_switch_unconfirmed(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua', ('Sanhua', 'Lingyang', 'Baizhi'))
+        self.task.wait_until = Mock(side_effect=lambda observe, **kw: observe())
+        self.task._run_attempt(True)
+        self.task.send_key.assert_called_once_with(3)
+        self.task._run_tower_combat.assert_not_called()
+
+    def test_duo_auto_open_stops_if_arena_changed_after_switch(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua', ('Sanhua', 'Lingyang', 'Baizhi'))
+        baizhi = self.task.chars[2]
+        ready = ToAScreen.TOWER_ARENA_READY
+        self.task.recognize_challenge_screen.side_effect = (ready, ready, ToAScreen.UNKNOWN)
+        def on_key(key):
+            if key == 3:
+                self.task.in_team.return_value = (True, 2, 3)
+                self.task.get_current_char.return_value = baizhi
+        self.task.send_key.side_effect = on_key
+        self.task.wait_until = Mock(side_effect=lambda observe, **kw: observe())
+        self.task._run_attempt(True)
+        self.task.send_key.assert_called_once_with(3)
+        self.task._run_tower_combat.assert_not_called()
+
+    def test_duo_with_healer_rejects_uncertain_party_count(self):
+        for opener in ('Sanhua', 'Verina'):
+            with self.subTest(opener=opener):
                 self._mock_guided_party(LINGYANG_PROFILE, opener, ('Sanhua', 'Lingyang', 'Verina'))
-                self.task.in_team.return_value = (True, self.task.get_current_char().index, count)
+                self.task.in_team.return_value = (True, self.task.get_current_char().index, 2)
                 self.task._run_attempt(True)
                 self.task.send_key.assert_not_called()
 
@@ -1244,5 +1282,6 @@ class TestTowerOfAdversityTask(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
 

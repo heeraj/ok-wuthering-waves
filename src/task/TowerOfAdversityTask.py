@@ -11,7 +11,7 @@ from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
 from src.task.toa_team_rotation import (AugustaTeamRotation, OPENER_SETTING, PROFILE_SETTING, RotationIncomplete, matching_team)
 from src.task.toa_guided_rotation import (ROTATION_SETTING, PROFILE_OPTIONS, LEGACY_PROFILE, GENERIC_PROFILE,
-                                          AUGUSTA_PROFILE, GUIDED_ORDERS,
+                                          AUGUSTA_PROFILE, LINGYANG_PROFILE, GUIDED_ORDERS,
                                           GuidedTeamRotation, guided_team_matches, guided_order, guided_opener, selected_profile)
 from src.task.toa_results import (CONFIRM_SCORE_TEXT, CONFIRM_TEXT, FAILURE_TEXT, OVERWRITE_TEXT,
                                   RECHALLENGE_TEXT, RETURN_TEXT, SAME_TEAM_TEXT, SUCCESS_TEXT,
@@ -623,6 +623,39 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self._toa_last_timer_seen = 0
         self.reset_combat_state('Tower assisted attempt ended')
 
+    def _select_lingyang_opener(self, order, opener_name):
+        """Select the known team starter in a verified, pre-challenge arena.
+
+        One party-slot key only. Re-detect the roster and confirm the arena
+        before allowing F; no generic combat switch or attack here.
+        """
+        current = self.get_current_char()
+        target = next((char for char in self.chars if char.name == opener_name), None)
+        if target is None or current is None:
+            return False
+        self.next_frame()
+        if self.recognize_challenge_screen() != ToAScreen.TOWER_ARENA_READY:
+            return False
+        in_team, index, count = self.in_team()
+        if not in_team or index != current.index or count != len(order):
+            return False
+        self.send_key(target.index + 1)
+
+        def observe():
+            self.next_frame()
+            in_team, index, count = self.in_team()
+            return in_team and count == len(order) and index == target.index
+
+        if not self.wait_until(observe, time_out=3, raise_if_not_found=False):
+            return False
+        if not self.load_chars() or guided_order(LINGYANG_PROFILE, self.chars) != order:
+            return False
+        active = self.get_current_char()
+        if active is None or active.name != opener_name or active.index != target.index:
+            return False
+        self.log_info(f'Tower guided: selected and confirmed opener {opener_name}')
+        return True
+
     def _run_attempt(self, auto_start):
         """Run one attempt; return UNKNOWN if start was never confirmed."""
         self._toa_attempt_confirmed = False
@@ -649,8 +682,9 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                     self.log_info(f'Tower rotation requires {choice} and Use Liberation; stopped before starting.', notify=True)
                     return ToAResult()
                 if self.get_current_char().name != opener_name:
-                    self.log_info(f'Tower guided: select {opener_name} as active before starting.', notify=True)
-                    return ToAResult()
+                    if choice != LINGYANG_PROFILE or not self._select_lingyang_opener(planned_order, opener_name):
+                        self.log_info(f'Tower guided: select {opener_name} as active before starting.', notify=True)
+                        return ToAResult()
             if preview:
                 if not matching_team(self.chars) or not self.use_liberation:
                     self.log_info('Tower rotation preview requires Augusta, Iuno, Shorekeeper and Use Liberation. Stopped before starting.', notify=True)
@@ -779,5 +813,6 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             self._toa_attempt_confirmed = False
             self._toa_timer_expired = False
             self.use_liberation = previous_liberation
+
 
 

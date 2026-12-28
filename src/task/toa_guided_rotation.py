@@ -177,6 +177,12 @@ class GuidedTeamRotation:
         self.blue_casts = 0
         self.lion_started = None
         self.lion_steps = 0
+        self.lion_duration = 9.0
+        self.lingyang_ground_steps = 0
+        self.lingyang_target_locked = True
+        self.lingyang_r_attempts = 0
+        self.lingyang_last_r = None
+        self.lingyang_recovery_handoff = False
         self.ready = False
         self.echo_requested = False
         self.support_built = False
@@ -339,38 +345,106 @@ class GuidedTeamRotation:
             if not self.ready:
                 self._basic(char, .55)
 
+    def _lingyang_retarget(self, char):
+        # Reuse the existing lock detector, which does not toggle a visible
+        # lock off. Respect manual targeting, and never move blindly.
+        if not self.task.config.get('Auto Target', True):
+            return True
+        self._guard(char)
+        found = self.task.target_enemy(time_out=.8)
+        self._guard(char)
+        if not found:
+            self.task.log_info('Tower guided: Lingyang target not confirmed; basic recovery only')
+        return bool(found)
+
+    def _lingyang_single_skill(self, char):
+        # Ancient Arts/Furious Punches and Mountain Roamer can stay lit after
+        # a cast. A looping click_resonance therefore repeats E instead of
+        # alternating with the basics that enable/enhance the next skill.
+        self._guard(char)
+        if not char.resonance_available():
+            return False
+        char.send_resonance_key()
+        char.sleep(.22, check_combat=False)
+        self._guard(char)
+        return True
+
+    def _lingyang_observe_r_cooldown(self, char):
+        # Only check after an input in this field turn. A cooldown from the
+        # preceding rotation is not evidence of a fresh Liberation.
+        if not self.lingyang_r_attempts:
+            return False
+        self._guard(char)
+        if self.task.get_cd('liberation') >= 3 and not char.liberation_available():
+            self.task.next_frame()
+            self._guard(char)
+            if self.task.get_cd('liberation') >= 3 and not char.liberation_available():
+                self.lib_count = 1
+                self.task.log_info('Tower guided: Lingyang Liberation cooldown observed after R request (animation unverified)')
+                return True
+        return False
+
+    def _lingyang_try_liberation(self, char):
+        if self.lib_count or self._lingyang_observe_r_cooldown(char) or self.lingyang_r_attempts >= 3:
+            return
+        now = time.monotonic()
+        if self.lingyang_last_r is not None and now - self.lingyang_last_r < 2.0:
+            return
+        self._guard(char)
+        if not char.liberation_available():
+            return
+        self.lingyang_r_attempts += 1
+        self.lingyang_last_r = now
+        if not self._lib(char) and not self._lingyang_observe_r_cooldown(char):
+            self.task.log_info('Tower guided: Lingyang R unconfirmed; rebuild with basics before retry')
+
     def _lingyang_step(self, char):
-        if not self.lib_count:
-            if not self._lib(char):
-                if not self._skill(char):
-                    self._basic(char)
-                return
         if not self.forte_seen:
+            # The prior policy called E repeatedly whenever R could not be
+            # confirmed. Give ground basics time to reach the enhanced skill,
+            # then issue at most one E per basic chain.
+            if self.lingyang_ground_steps % 2 == 0 or not self.lingyang_target_locked:
+                self.lingyang_target_locked = self._lingyang_retarget(char)
+            if self.lingyang_target_locked:
+                self._lingyang_try_liberation(char)
             marker = char.is_mouse_forte_full
             if not marker() and char.is_forte_full():
                 marker = char.is_forte_full
-            if self._forte(char, marker):
+            if self.lingyang_target_locked and self._forte(char, marker):
                 self.forte_seen = True
                 self.lion_started = time.monotonic()
-                self.task.log_info('Tower guided: Lingyang Forte marker cleared; starting Lion window')
+                self.lion_duration = 9.0 if self.lib_count else 4.5
+                self.task.log_info(f'Tower guided: Lingyang Forte marker cleared; starting Lion window ({self.lion_duration:.1f}s, R confirmed={bool(self.lib_count)})')
             else:
-                if not self._skill(char):
-                    self._basic(char)
+                self._basic(char, 1.25)
+                if self.lingyang_target_locked:
+                    self._lingyang_single_skill(char)
+                self.lingyang_ground_steps += 1
+                # A complete buffed burst remains preferred. If R/Forte cannot
+                # be found after real recovery inputs and the ring is full,
+                # deliberately cycle to the support rather than stall forever.
+                if (self.lingyang_ground_steps >= 6 and self._con(char) == 1
+                        and not char.is_mouse_forte_full() and not char.is_forte_full()):
+                    self.lingyang_recovery_handoff = True
+                    self.ready = True
+                    self.task.log_info('Tower guided: Lingyang recovery handoff at full Concerto; burst not observed (not an optimized rotation)')
                 return
-        # The Sanhua buff favors alternating basics/skills. Preserve the
-        # burst window even if Concerto reaches full early. Finisher input
-        # is timed, not independently identified as Stormy Kicks.
         if not self.followup:
+            # Sanhua boosts basic damage; alternate basic -> one E in the
+            # timed Lion window. An E request is not proof of Mountain Roamer.
+            if self.lion_steps % 2 == 0 or not self.lingyang_target_locked:
+                self.lingyang_target_locked = self._lingyang_retarget(char)
             self._basic(char, .6)
-            self._skill(char, .7)
             self.lion_steps += 1
-            if time.monotonic() - self.lion_started >= 9.0 and self.lion_steps >= 4:
-                self._basic(char, .6)
+            if time.monotonic() - self.lion_started >= self.lion_duration:
+                self._basic(char, .65)
                 self.followup = True
                 self.task.log_info('Tower guided: Lingyang Lion window completed; finisher requested')
-        else:
-            self._basic(char, .55)
-        self.ready = self.forte_seen and self.followup and self.lib_count > 0
+            elif self.lingyang_target_locked:
+                self._lingyang_single_skill(char)
+        elif self._con(char) != 1:
+            self._basic(char, .85)
+        self.ready = self.forte_seen and self.followup
 
     def _mornye_step(self, char):
         if not self.forte_seen:
@@ -565,4 +639,5 @@ class GuidedTeamRotation:
                                f'liberation_cast={bool(self.lib_count)}, forte_attempted={self.support_forte_attempted} '
                                '(healing/buff application not visually verified)')
         self.task.log_info(f'Tower guided: {char.name} confirmed full Concerto; next={self.next_target(char, True).name}')
+
 

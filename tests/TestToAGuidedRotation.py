@@ -17,6 +17,8 @@ class TestToAGuidedRotation(unittest.TestCase):
         self.task._rotation_ready.return_value = True
         self.task.get_current_con.return_value = .5
         self.task.get_cd.return_value = 0
+        self.task.config = {'Auto Target': True}
+        self.task.target_enemy.return_value = True
 
     def party(self, choice, order=None):
         names = order or GUIDED_ORDERS[choice]
@@ -247,6 +249,110 @@ class TestToAGuidedRotation(unittest.TestCase):
         self.assertTrue(self.profile.ready)
         self.assertTrue(self.profile.followup)
 
+    def test_lingyang_failed_liberation_always_builds_basics_before_single_e(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Lingyang')
+        char.click_liberation.return_value = False
+        calls = []
+        char.continues_normal_attack.side_effect = lambda *a, **k: calls.append('basic')
+        char.send_resonance_key.side_effect = lambda: calls.append('E')
+        self.task.get_current_con.return_value = .5
+        for _ in range(3):
+            self.profile._lingyang_step(char)
+        self.assertEqual(calls, ['basic', 'E'] * 3)
+        char.click_liberation.assert_called_once_with(click_f=False)
+        char.click_resonance.assert_not_called()
+        self.assertEqual(self.task.target_enemy.call_count, 2)
+        self.assertFalse(self.profile.ready)
+
+    def test_lingyang_lost_lock_retries_target_and_does_not_spam_e(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Lingyang')
+        char.liberation_available.return_value = False
+        self.task.target_enemy.side_effect = [False, False, True]
+        for _ in range(2):
+            self.profile._lingyang_step(char)
+        char.send_resonance_key.assert_not_called()
+        self.profile._lingyang_step(char)
+        char.send_resonance_key.assert_called_once()
+        self.assertEqual(char.continues_normal_attack.call_count, 3)
+
+    def test_lingyang_manual_targeting_avoids_lock_inputs(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Lingyang')
+        self.task.config['Auto Target'] = False
+        char.liberation_available.return_value = False
+        self.profile._lingyang_step(char)
+        self.task.target_enemy.assert_not_called()
+        char.send_resonance_key.assert_called_once()
+
+    def test_lingyang_failed_burst_uses_explicit_full_concerto_recovery_handoff(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Lingyang')
+        char.liberation_available.return_value = False
+        self.task.get_current_con.return_value = 1
+        for _ in range(5):
+            self.profile._lingyang_step(char)
+            self.assertFalse(self.profile.ready)
+        self.profile._lingyang_step(char)
+        self.assertTrue(self.profile.lingyang_recovery_handoff)
+        self.assertTrue(self.profile.ready)
+        self.assertFalse(self.profile.forte_seen)
+        self.assertFalse(self.profile.followup)
+        self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile.next_target(char, True).name, 'Sanhua')
+
+    def test_lingyang_full_concerto_failed_r_log_replay_does_not_stall(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Lingyang')
+        char.liberation_available.return_value = True
+        char.click_liberation.return_value = False
+        self.task.get_current_con.return_value = 1
+        self.profile.perform(char)
+        self.assertTrue(self.profile.lingyang_recovery_handoff)
+        self.assertEqual(char.continues_normal_attack.call_count, 6)
+        self.assertEqual(char.send_resonance_key.call_count, 6)
+        char.click_resonance.assert_not_called()
+        char.switch_next_char.assert_called_once()
+
+    def test_lingyang_recovery_cannot_handoff_without_full_concerto(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Lingyang')
+        char.liberation_available.return_value = False
+        self.task.get_current_con.return_value = .95
+        for _ in range(8):
+            self.profile._lingyang_step(char)
+        self.assertFalse(self.profile.ready)
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+
+    def test_lingyang_uses_short_lion_when_forte_is_full_but_r_not_ready(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Lingyang')
+        char.liberation_available.return_value = False
+        self.profile._forte = Mock(return_value=True)
+        self.profile._lingyang_step(char)
+        self.assertTrue(self.profile.forte_seen)
+        self.assertEqual(self.profile.lion_duration, 4.5)
+        self.assertFalse(self.profile.ready)
+        self.profile.lion_started -= 5
+        self.profile._lingyang_step(char)
+        self.assertTrue(self.profile.ready)
+        self.assertEqual(self.profile.lib_count, 0)
+        self.assertEqual(char.send_resonance_key.call_count, 1)
+
+    def test_lingyang_delayed_r_cooldown_is_not_missed_after_failed_animation(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Lingyang')
+        char.click_liberation.return_value = False
+        self.profile._lingyang_step(char)
+        self.assertEqual(self.profile.lib_count, 0)
+        self.task.get_cd.return_value = 16
+        char.liberation_available.return_value = False
+        self.profile._lingyang_step(char)
+        self.assertEqual(self.profile.lib_count, 1)
+        char.click_liberation.assert_called_once_with(click_f=False)
+
     def test_carlotta_opening_one_early_swap_only_with_gauge_and_cd(self):
         self.party(CARLOTTA_PROFILE)
         char = self.select('Carlotta')
@@ -403,4 +509,5 @@ class TestToAGuidedRotation(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
