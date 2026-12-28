@@ -9,6 +9,7 @@ from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInComb
 from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
+from src.task.toa_manual_defense import MANUAL_DEFENSE_SETTING, ManualDefenseMonitor
 from src.task.toa_team_rotation import (AugustaTeamRotation, OPENER_SETTING, PROFILE_SETTING, RotationIncomplete, matching_team)
 from src.task.toa_guided_rotation import (ROTATION_SETTING, PROFILE_OPTIONS, LEGACY_PROFILE, GENERIC_PROFILE,
                                           AUGUSTA_PROFILE, LINGYANG_PROFILE, GUIDED_ORDERS, OPTIONAL_SUPPORT_CORES,
@@ -90,6 +91,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self.retries_used = 0
         self.best_stars = None
         self._toa_screen_evidence = ""
+        self._manual_defense_monitor = None
+        self._manual_dodge_inputs = self._manual_attack_inputs = 0
         self.default_config.update({
             'Target Stars': 3,
             'Maximum Retries': 3,
@@ -103,6 +106,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             OPENER_SETTING: False,
             ROTATION_SETTING: LEGACY_PROFILE,
             RECOVERY_SETTING: True,
+            MANUAL_DEFENSE_SETTING: False,
         })
         self.config_type[ROTATION_SETTING] = {'type': 'drop_down', 'options': list(PROFILE_OPTIONS)}
         self.config_description.update({
@@ -115,6 +119,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Stop When Target Stars Are Achieved': 'Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit.',
             'Retry Successful Clears Below Target Stars': 'Retry a successful clear below the target; otherwise stop and report it.',
             ROTATION_SETTING: 'Choose a matching party rotation. Two-character cores accept Baizhi, Verina or Shorekeeper. Existing settings preserves the old Augusta toggle.',
+            MANUAL_DEFENSE_SETTING: 'Optional manual dodge/parry assistance: disable Shorekeeper automatic dodge recovery in Tower; count foreground-game manual dodge and left-click attack/parry inputs on Windows PostMessage only. Inputs do not prove successful dodges or parries. Existing character movement/cancels remain unchanged.',
             RECOVERY_SETTING: 'Resume a stalled guided combo using observed progress; if recovery cannot finish, continue with generic Auto Combat only while the same party and active challenge are verified. Degraded rotations are logged.',
             PROFILE_SETTING: 'Experimental full-Concerto handoff for Augusta / Iuno (Stonard) / Shorekeeper (Variation). Start with Shorekeeper unless Augusta First Opener is enabled. Stops if required HUD evidence is missing.',
             OPENER_SETTING: 'Optional Augusta-first skill setup for the team preview only. Select Augusta in the arena; waits before F, then uses one skill and switches to Shorekeeper. Passive not verified.',
@@ -307,6 +312,64 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 break
         return self._abyss_timer_value
 
+    def manual_defense_enabled(self):
+        return self._toa_combat_active and bool(self.config.get(MANUAL_DEFENSE_SETTING, False))
+
+    def _manual_defense_sampling_active(self):
+        # Read only executor state; never touch screenshots or send input
+        # from the monitor thread. Stop sampling when paused or stopped.
+        return (self._toa_combat_active and self._in_combat
+                and bool(self.config.get(MANUAL_DEFENSE_SETTING, False))
+                and time.monotonic() < self._toa_deadline
+                and self.executor.current_task is self
+                and not self.executor.paused and not self.paused
+                and self._enabled and not self.executor.exit_event.is_set())
+
+    def _start_manual_defense(self):
+        if not self.manual_defense_enabled():
+            return
+        self._manual_dodge_inputs = self._manual_attack_inputs = 0
+        self.info['Manual Dodge Inputs'] = 0
+        self.info['Manual Attack / Parry Inputs'] = 0
+        try:
+            monitor, reason = ManualDefenseMonitor.for_interaction(
+                self.executor.interaction, self.key_config.get('Dodge Key', 'lshift'),
+                active=self._manual_defense_sampling_active)
+            if monitor is None:
+                self.log_info(f'Tower manual defense: tracking unavailable ({reason}); manual play continues.')
+                return
+            self._manual_defense_monitor = monitor
+            monitor.start()
+            self.log_info('Tower manual defense: input tracking active while game is foreground; '
+                          'dodge and attack/parry inputs only, success unverified.')
+        except Exception:
+            self._stop_manual_defense()
+            self.log_info('Tower manual defense: tracking could not start; manual play continues.')
+
+    def _flush_manual_defense(self):
+        monitor = self._manual_defense_monitor
+        if monitor is None:
+            return
+        pending, failed = monitor.drain()
+        if pending.dodge or pending.attack:
+            self._manual_dodge_inputs += pending.dodge
+            self._manual_attack_inputs += pending.attack
+            self.info['Manual Dodge Inputs'] = self._manual_dodge_inputs
+            self.info['Manual Attack / Parry Inputs'] = self._manual_attack_inputs
+            self.log_info(f'Tower manual defense: dodge inputs +{pending.dodge}, '
+                          f'attack/parry inputs +{pending.attack}; success unverified.')
+        if failed:
+            self.log_info('Tower manual defense: input tracking stopped; manual play continues.')
+
+    def _stop_manual_defense(self):
+        monitor = self._manual_defense_monitor
+        if monitor is not None:
+            try:
+                monitor.stop()
+                self._flush_manual_defense()
+            finally:
+                self._manual_defense_monitor = None
+
     def _timer_grace_seconds(self):
         # The shared character engine clears in_liberation immediately when
         # the party HUD returns. The last positive timer can still predate the
@@ -323,6 +386,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
 
     def do_check_in_combat(self, target):
         """Guard the shared rotation engine with evidence from this attempt."""
+        self._flush_manual_defense()
         if not self._toa_combat_active or not self._in_combat:
             return False
         now = time.monotonic()
@@ -354,6 +418,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         frames without any input, and never reuse the stale timer to attack.
         World/revive/result/zero timer and the hard deadline remain terminal.
         """
+        self._flush_manual_defense()
         reads = self.GUIDED_HUD_READS if guided_wait else self.ROTATION_TIMER_READS
         waited = False
         for _ in range(reads):
@@ -700,6 +765,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         return ready
 
     def _clear_attempt_state(self):
+        self._stop_manual_defense()
         self._toa_team_rotation = None
         self._toa_combat_active = False
         self._toa_deadline = 0
@@ -828,6 +894,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             self.force_abyss_combat()
             self.esc_count = 1  # disable generic Escape-key target recovery
             self.log_info(f'Tower challenge confirmed. Starting attempt {self.attempts_started}.', notify=True)
+            self._start_manual_defense()
             self._run_tower_combat()
         except (CharDeadException, NotInCombatException, RotationIncomplete) as exc:
             self.log_info(f'Tower combat interrupted: {exc}; checking result without further combat input.', notify=True)

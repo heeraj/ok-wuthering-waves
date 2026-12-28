@@ -55,6 +55,10 @@ class ShoreKeeper(BaseChar):
         return super().switch_next_char(*args, **kwargs)
 
     def auto_dodge(self, condition):
+        # Tower manual-defense mode leaves this explicit recovery dodge to
+        # the player. Other modes and character animation cancels are unchanged.
+        if getattr(self.task, "manual_defense_enabled", lambda: False)() is True:
+            return False
         clicked = False
         if self.time_elapsed_accounting_for_freeze(self.outrotime) < 30 and self.dodge_count > 0:
             start = time.time()

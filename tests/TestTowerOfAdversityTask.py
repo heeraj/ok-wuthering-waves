@@ -9,6 +9,7 @@ from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.TowerOfAdversityTask import ToAScreen, TowerOfAdversityTask
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.toa_results import ToAOutcome, ToAResult
+from src.task.toa_manual_defense import MANUAL_DEFENSE_SETTING, DefenseInputs
 from src.task.toa_team_rotation import OPENER_SETTING, PROFILE_SETTING, RotationIncomplete
 from src.task.toa_guided_rotation import (ROTATION_SETTING, LEGACY_PROFILE, PROFILE_OPTIONS,
                                           AUGUSTA_PROFILE, GENERIC_PROFILE, LINGYANG_PROFILE,
@@ -38,12 +39,94 @@ class TestTowerOfAdversityTask(unittest.TestCase):
             OPENER_SETTING: False,
             ROTATION_SETTING: LEGACY_PROFILE,
             RECOVERY_SETTING: True,
+            MANUAL_DEFENSE_SETTING: False,
         }
         for key, value in expected.items():
             with self.subTest(key=key):
                 self.assertIs(type(self.task.default_config[key]), type(value))
                 self.assertEqual(value, self.task.default_config[key])
                 self.assertIn(key, self.task.config_description)
+
+    def test_manual_defense_requires_opt_in_and_active_attempt(self):
+        self.task._toa_combat_active = True
+        self.assertFalse(self.task.manual_defense_enabled())
+        self.task.config[MANUAL_DEFENSE_SETTING] = True
+        self.assertTrue(self.task.manual_defense_enabled())
+        self.task._toa_combat_active = False
+        self.assertFalse(self.task.manual_defense_enabled())
+
+    def test_manual_defense_sampling_state(self):
+        state = SimpleNamespace(_toa_combat_active=True, _in_combat=True,
+                                _toa_deadline=float('inf'), paused=False, _enabled=True,
+                                config={MANUAL_DEFENSE_SETTING: True})
+        state.executor = SimpleNamespace(current_task=state, paused=False, exit_event=Mock())
+        state.executor.exit_event.is_set.return_value = False
+        active = lambda: TowerOfAdversityTask._manual_defense_sampling_active(state)
+        self.assertTrue(active())
+        state.config[MANUAL_DEFENSE_SETTING] = False
+        self.assertFalse(active())
+        state.config[MANUAL_DEFENSE_SETTING] = True
+        state.executor.paused = True
+        self.assertFalse(active())
+        state.executor.paused = False
+        state.paused = True
+        self.assertFalse(active())
+        state.paused = False
+        state._toa_deadline = 0
+        self.assertFalse(active())
+        state._toa_deadline = float('inf')
+        state.executor.current_task = None
+        self.assertFalse(active())
+
+    def test_manual_defense_counts_and_cleans_up_after_attempt(self):
+        self.task.config[MANUAL_DEFENSE_SETTING] = True
+        self.task._toa_combat_active = True
+        monitor = Mock()
+        monitor.drain.side_effect = [(DefenseInputs(2, 3), False),
+                                     (DefenseInputs(1, 0), False)]
+        self.task.log_info = Mock()
+        self.task.key_config = {'Dodge Key': 'lshift'}
+        with patch('src.task.TowerOfAdversityTask.ManualDefenseMonitor.for_interaction',
+                   return_value=(monitor, '')) as create:
+            self.task._start_manual_defense()
+        create.assert_called_once_with(self.task.executor.interaction, 'lshift',
+                                       active=self.task._manual_defense_sampling_active)
+        monitor.start.assert_called_once_with()
+        self.task._flush_manual_defense()
+        self.assertEqual(self.task.info['Manual Dodge Inputs'], 2)
+        self.assertEqual(self.task.info['Manual Attack / Parry Inputs'], 3)
+        self.task._stop_manual_defense()
+        monitor.stop.assert_called_once_with()
+        self.assertEqual(self.task.info['Manual Dodge Inputs'], 3)
+        self.assertIsNone(self.task._manual_defense_monitor)
+
+    def test_manual_defense_unsupported_backend_does_not_stop_attempt(self):
+        self.task.config[MANUAL_DEFENSE_SETTING] = True
+        self.task._toa_combat_active = True
+        self.task.log_info = Mock()
+        self.task.key_config = {'Dodge Key': 'lshift'}
+        with patch('src.task.TowerOfAdversityTask.ManualDefenseMonitor.for_interaction',
+                   return_value=(None, 'PostMessage required')):
+            self.task._start_manual_defense()
+        self.assertTrue(self.task._toa_combat_active)
+        self.assertIsNone(self.task._manual_defense_monitor)
+        self.assertIn('tracking unavailable', self.task.log_info.call_args.args[0])
+
+    def test_manual_defense_disables_only_explicit_shorekeeper_recovery(self):
+        from src.char.ShoreKeeper import ShoreKeeper
+        actor = SimpleNamespace(task=Mock(), dodge_count=5, outrotime=0,
+                                time_elapsed_accounting_for_freeze=Mock(return_value=1),
+                                continues_right_click=Mock(), sleep=Mock(), logger=Mock())
+        actor.task.manual_defense_enabled.return_value = True
+        condition = Mock(side_effect=[True, False])
+        self.assertFalse(ShoreKeeper.auto_dodge(actor, condition))
+        condition.assert_not_called()
+        actor.continues_right_click.assert_not_called()
+        self.assertEqual(actor.dodge_count, 5)
+        actor.task.manual_defense_enabled.return_value = False
+        self.assertTrue(ShoreKeeper.auto_dodge(actor, condition))
+        actor.continues_right_click.assert_called_once_with(0.05)
+        self.assertEqual(actor.dodge_count, 4)
 
     def test_rotation_dropdown_and_validation(self):
         self.assertEqual(self.task.config_type[ROTATION_SETTING],

@@ -402,3 +402,46 @@ send the logs for the new team's complete attempt. Look for
 No new general-purpose dodge/parry detector is implemented in this change.
 Offline checks cover action sequencing and recovery gates, not real-time
 animation timings, signature equipment, live damage or clear scores.
+
+## Manual defense assist (Phase 4 telemetry)
+
+This optional Tower-only setting is off by default. Enable **Manual Defense
+Assist** when you want to dodge and attempt parries yourself while the combat
+engine continues normal rotations. It disables Shorekeeper's explicit automatic
+knockback-dodge helper in this Tower attempt; native character movement and
+rotation cancels are unchanged. No new automatic dodge or parry is introduced.
+
+- Tracking is available only in the Windows desktop **PostMessage** interaction
+  backend and only while the selected game window is foreground, during a
+  confirmed challenge. Sampling also stops when paused, disabled, the attempt
+  deadline expires, or this task is no longer active. It is stopped before
+  result/retry handling.
+- It counts sampled press edges for right mouse / the configured Dodge Key
+  (standard Shift, supported single-letter/digit and mouse4/mouse5 bindings),
+  and left mouse as an attack/possible parry input. Holding a button counts
+  once; already-held buttons after focus changes are not counted. Only aggregate
+  counts are retained, not keyboard text, cursor coordinates, or a key log.
+- The input counters are not evidence that the game accepted the input or that
+  a dodge/parry succeeded. Other desktop software injecting physical-state
+  events cannot reliably be distinguished; very fast taps may be missed by
+  polling. Pynput and child session are intentionally unsupported for tracking.
+- Recording does not pause, restart, advance or force a rotation. Existing
+  observed-HUD handoff and recovery guards remain in effect.
+
+Live test (one attempt, Maximum Retries = 0, disable the separate Auto Combat
+trigger):
+1. Verify WGC / PostMessage, enable Manual Defense Assist, start the selected
+   Tower profile and focus the actual game window.
+2. Dodge once with right click and once with the configured Dodge Key; try a
+   manual basic attack/parry. The Info counters and log should show observed
+   inputs. Let the bot attack without manual input and ensure the counts stay
+   unchanged. Test one focus change to ensure menu/other-app clicks are ignored.
+3. Check whether the combo continues naturally after your intervention. Share
+   the relevant log lines and note any interruption; do not interpret an
+   input count as a successful counter. On an unsupported backend or sampler
+   error, combat should continue without tracking.
+4. Repeat with the setting off to compare the original behavior.
+
+Standalone sampler tests:
+`python -m unittest discover -s tests -p "TestToAManualDefense.py"`.
+Actual Windows and in-game behavior still require live verification.
