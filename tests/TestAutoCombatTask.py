@@ -7,7 +7,7 @@ from src.char.CharFactory import get_char_by_pos
 from src.scene.WWScene import WWScene
 from src.task.AutoCombatTask import AutoCombatTask
 from src.task.adaptive_combat import (
-    AdaptiveCombatSession, SCOPE_SETTING, SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL, FARM_SETTING)
+    AdaptiveCombatSession, SCOPE_SETTING, SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME, FARM_SETTING, StageContinuity)
 from src.task.toa_character_profiles import FACTORY_DEFAULTS
 from src.task.toa_team_rotation import RotationIncomplete
 
@@ -156,7 +156,7 @@ class TestAutoCombatTask(unittest.TestCase):
     def test_adaptive_dropdown_defaults_off_and_validates(self):
         self.assertEqual(self.task.config[SCOPE_SETTING], SCOPE_OFF)
         self.assertFalse(self.task.config[FARM_SETTING])
-        for scope in (SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL):
+        for scope in (SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME):
             self.assertIsNone(self.task.validate_config(SCOPE_SETTING, scope))
         self.assertTrue(self.task.validate_config(SCOPE_SETTING, 'unknown'))
 
@@ -258,6 +258,75 @@ class TestAutoCombatTask(unittest.TestCase):
         self.assertIsNot(sessions[0], sessions[1])
         self.task.combat_end.assert_called_once()
         self.task.switch_healer.assert_not_called()
+
+    def test_manual_endgame_gap_with_no_timer_rechecks_new_enemy_without_actions(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ENDGAME
+        self.task.sleep = Mock()
+        self.task._read_only_enemy_evidence.side_effect = [False, True]
+        stage = StageContinuity(manual_entry=True)
+        with patch.object(self.task, 'middle_click') as click, \
+                patch.object(self.task, 'send_key') as key:
+            self.assertTrue(self.task._wait_timed_stage(stage))
+            click.assert_not_called()
+            key.assert_not_called()
+        self.assertIsNone(stage.first_seen)
+        self.assertEqual(self.task._read_only_enemy_evidence.call_count, 2)
+
+    def test_manual_endgame_scope_arms_with_world_hud_and_no_timer(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ENDGAME
+        self.task.in_world.return_value = True
+        def finish(session):
+            self.assertEqual(session.scope, SCOPE_ENDGAME)
+            self.assertTrue(session.stage.manual_entry)
+            self.task._in_combat = False
+            self.task.in_combat.return_value = False
+        with patch.object(AdaptiveCombatSession, 'start_monitor'), \
+                patch.object(AdaptiveCombatSession, 'perform', autospec=True, side_effect=finish) as perform, \
+                patch.object(self.task, '_wait_timed_stage', return_value=False):
+            self.assertTrue(self.task.run())
+        perform.assert_called_once()
+        self.task.switch_healer.assert_not_called()
+        self.task.combat_end.assert_called_once()
+
+    def test_manual_endgame_two_rooms_without_timer_reselects_party(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ENDGAME
+        self.task.sleep = Mock()
+        sessions = []
+        def perform(session):
+            sessions.append(session)
+            self.task._in_combat = False
+            self.task.in_combat.return_value = False
+        original_wait = self.task._wait_timed_stage
+        def wait_for_room(stage):
+            if len(sessions) == 2:
+                return False
+            self.assertIsNone(stage.first_seen)
+            def new_enemy():
+                # A new room can bring a new lineup, e.g. a Matrix team.
+                self.task.chars[0].name = 'Augusta'
+                self.task.chars[0].display_name = 'Augusta'
+                self.task._in_combat = True
+                self.task.in_combat.return_value = True
+                return True
+            self.task._read_only_enemy_evidence.side_effect = new_enemy
+            return original_wait(stage)
+        with patch.object(AdaptiveCombatSession, 'start_monitor'), \
+                patch.object(AdaptiveCombatSession, 'perform', autospec=True, side_effect=perform), \
+                patch.object(self.task, '_wait_timed_stage', side_effect=wait_for_room):
+            self.assertTrue(self.task.run())
+        self.assertEqual(len(sessions), 2)
+        self.assertNotEqual(sessions[0].signature, sessions[1].signature)
+        self.task.switch_healer.assert_not_called()
+
+    def test_manual_endgame_scope_does_not_affect_on_demand_tasks(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ENDGAME
+        self.task.config[FARM_SETTING] = True
+        self.task.get_task_by_class = Mock(return_value=self.task)
+        self.assertIsNone(self.task._adaptive_on_demand_config())
 
     def test_disable_cleans_up_adaptive_session(self):
         self.seed_adaptive_party()

@@ -5,7 +5,7 @@ from src.char.CharFactory import char_names
 from src.scene.WWScene import WWScene
 from src.task.BaseCombatTask import BaseCombatTask, NotInCombatException, CharDeadException
 from src.task.task_icons import task_icon
-from src.task.adaptive_combat import (SCOPE_SETTING, SCOPE_OPTIONS, SCOPE_OFF, FARM_SETTING, StageContinuity)
+from src.task.adaptive_combat import (SCOPE_SETTING, SCOPE_OPTIONS, SCOPE_OFF, SCOPE_ENDGAME, FARM_SETTING, StageContinuity)
 from src.task.toa_team_rotation import RotationIncomplete
 
 logger = Logger.get_logger(__name__)
@@ -36,8 +36,8 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
             'Use Liberation': 'Do not use Liberation in Open World to Save Time',
             'Check Levitator': 'Toggle the levitator and verify if the character is floating',
             'Switch to Healer before and after Combat': 'Better Chance to Keep Character Alive (no forced healer opener in adaptive combat)',
-            SCOPE_SETTING: 'Off: original combat. Bosses and instances: full rotations for recognized bosses/non-world combat; ordinary world enemies stay fast. All combat: use the equipped team in any detected fight. Full rotations enable Liberation during that fight. Applies on next combat entry.',
-            FARM_SETTING: 'Also apply the selected adaptive scope to on-demand tasks using the shared combat_once engine; off by default. Does not change Tower task settings or stage navigation.',
+            SCOPE_SETTING: 'Off: original combat. Bosses and instances: full rotations for recognized bosses/non-world combat; ordinary world enemies stay fast. All combat: use the equipped team in any detected fight. Endgame challenge (manual entry): select before Tower of Adversity, Whimpering Wastes, Endstate Matrix, Tactical Hologram or Fantasies of the Thousand Gateways; adaptive for detected combat with a bounded read-only wait between waves/rooms even without a timer. Return to Bosses and instances or Off afterward. Full rotations enable Liberation during that fight. Applies on next combat entry.',
+            FARM_SETTING: 'Also apply the selected adaptive scope to on-demand tasks using the shared combat_once engine; off by default. Manual-entry endgame scope is Auto Combat only. Does not change Tower task settings or stage navigation.',
         }
         self.config_type[SCOPE_SETTING] = {'type': 'drop_down', 'options': list(SCOPE_OPTIONS)}
         self._adaptive_suspended = False
@@ -113,10 +113,14 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
             self.reset_auto_combat('adaptive pause: enemy evidence cleared')
 
     def _wait_timed_stage(self, stage):
-        if stage is None or not stage.sample(self, force=True):
+        if stage is None:
             return False
-        self.log_info('Adaptive combat: timed stage still active; waiting for the next wave without attacks.')
-        while stage.can_wait():
+        stage.begin_gap()
+        stage.sample(self, force=True)
+        if not stage.can_wait_for_enemy():
+            return False
+        self.log_info('Adaptive combat: waiting read-only for the next wave/room.')
+        while stage.can_wait_for_enemy():
             previous = self.skip_combat_check
             self.skip_combat_check = True
             try:
@@ -127,7 +131,8 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
             if self.find_one('revive_confirm_hcenter_vcenter', threshold=.8):
                 stage.ended = True
                 return False
-            if not stage.sample(self):
+            stage.sample(self)
+            if not stage.can_wait_for_enemy():
                 return False
             if self.in_team()[0] and self._read_only_enemy_evidence():
                 self.log_info('Adaptive combat: next enemy detected; rechecking equipped team.')
@@ -147,7 +152,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
         if not self.use_liberation and not self.in_world():  # 仅大世界生效
             self.use_liberation = True
         scope = self.config.get(SCOPE_SETTING, SCOPE_OFF)
-        stage = StageContinuity() if scope in SCOPE_OPTIONS[1:] else None
+        stage = StageContinuity(manual_entry=scope == SCOPE_ENDGAME) if scope in SCOPE_OPTIONS[1:] else None
         self._adaptive_stage = stage
         combat_start = time.time()
         first_field = True
@@ -163,6 +168,8 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                         continue
                     break
                 ret = True
+                if stage is not None:
+                    stage.clear_gap()
                 try:
                     if first_field:
                         if stage is not None:
@@ -192,7 +199,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                         self.reset_to_false('adaptive combat: stage timer expired')
                         break
                     visible, index, _ = self.in_team()
-                    if not self._in_combat or (stage is not None and stage.can_wait() and not visible):
+                    if not self._in_combat or (stage is not None and stage.can_bridge_active_field() and not visible):
                         # Wave transitions may temporarily hide controls and
                         # reset target state. Do not mark the stage finished
                         # or act until its next enemy is established.
@@ -204,7 +211,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                         break
                     current = self.get_current_char()
                     session = self._shared_rotation_session
-                    if (stage is not None and stage.can_wait() and visible and current is not None
+                    if (stage is not None and stage.can_bridge_active_field() and visible and current is not None
                             and current.index != index and session is not None and session.same_party()):
                         # A real manual switch invalidates the previous field;
                         # fresh portrait recognition before any further inputs.
@@ -223,7 +230,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
             self.combat_end()
             # A confirmed timed stage may be showing its results/reward UI;
             # do not issue the normal post-fight party swap there.
-            if stage is None or stage.first_seen is None:
+            if stage is None or (stage.first_seen is None and not stage.manual_entry):
                 self.switch_healer()
         return ret
 

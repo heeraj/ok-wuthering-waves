@@ -561,15 +561,22 @@ Auto Combat → Settings**, set **Adaptive Team Rotation**:
 - `Bosses and instances`: adaptive for a detected boss, timed stage or
   non-world combat HUD; regular world mobs keep the existing fast combat.
 - `All combat`: adaptive for every recognized encounter.
+- `Endgame challenge (manual entry)`: select specifically before entering
+  a challenge. No world-icon, boss-bar or countdown requirement for the
+  adaptive scope (normal enemy/party recognition still applies). Read-only
+  wait for up to 12 seconds across a wave/room gap when no supported
+  countdown is available, followed by normal trigger re-entry on longer
+  gaps. No forced post-combat healer swap. Change scope back when finished.
 
 The separate **Adaptive in on-demand combat tasks** switch is off by
-default. Enable it to use the scope in existing tasks that call
-`BaseCombatTask.combat_once`. Tower's assisted task still has its own
+default. Enable it to use Bosses and instances or All combat in existing
+tasks that call `BaseCombatTask.combat_once`. Manual-entry endgame mode
+is intentionally Auto Combat trigger only. Tower's assisted task still has its own
 profile/settings and attempt verifier; manually entered Tower fights can
 instead use the Auto Combat trigger. Do not run competing combat tasks.
 Stage selection, reward collection and mode-specific navigation are not
-changed. Manually enter Whimpering Wastes, a weekly boss, or another
-combat stage and start the encounter. The equipped team is recognized;
+changed. Manually enter the intended stage and start the encounter.
+The equipped team is recognized;
 exact supported profiles are preferred, otherwise the universal planner
 uses registered characters and native/guided routines. No pre-fight
 Tower opener is replayed when Auto Combat takes over.
@@ -577,14 +584,37 @@ Tower opener is replayed when Auto Combat takes over.
 For a recognized top-center countdown, the trigger waits read-only
 between waves, rechecks the party on next enemy detection, and stops on
 confirmed timer expiry or disappearance of encounter evidence. Other
-layouts still rely on the original combat detector. Score or result UI
-for every endgame mode has not been calibrated. Recovery rechecks
+layouts rely on the original combat detector plus the bounded manual-entry
+gap policy when selected. Score or result UI for every endgame mode has
+not been calibrated. Recovery rechecks
 the active actor, resources and protected bursts; if safe it falls back
 to native combat rather than ending the task on a failed rotation.
 Uncertain party/HUD or protected phase may pause for manual control.
 Disable/re-enable Auto Combat after correcting the issue. Manual dodge
 and parry remain player-controlled; foreground manual-input telemetry
 is observational, not proof of a successful defense.
+
+### Endgame challenge coverage and live-test matrix
+
+| Mode | Shared combat behavior | Still manual / not yet calibrated |
+| --- | --- | --- |
+| Tower of Adversity | Equipped team recognition; supported countdown and wave continuity. Dedicated assisted task also available. | Floor/team selection and result confirmation. |
+| Whimpering Wastes | Equipped-team adaptive combat, read-only wave waits, re-arm at next recognized enemy. | Tokens, side transitions, score/results. |
+| Endstate Matrix | Equipped-team re-recognition at each new combat entry, no assumed roster/gear across teams. | Team allocation, Vigor/gear restrictions, challenge switches and rewards. |
+| Tactical Hologram (all recognized stages, including Shadow Reel) | Same shared boss combat regardless of world icon or timer in manual endgame scope. | Difficulty/entry selection, manual defense, new boss markers/results. |
+| Fantasies of the Thousand Gateways | Adaptive combat in each recognized room, bounded waits between encounters. | Sigils, Metaphors, room/path selection and rewards. |
+
+Do not treat this as automatic dungeon navigation or an assurance of a
+clear. Each stage needs live captures of active fight, party HUD, wave
+transition and end screen. Manually complete mode-specific interactions;
+the trigger resumes when it verifies another live encounter. This
+includes current/new challenges using the existing HUD, not custom
+detectors for every mode. Version 4.0 patch notes:
+https://wutheringwaves.kurogames.com/en/main/news/detail/5930
+Endstate Matrix details:
+https://wutheringwaves.wiki.gg/wiki/Endstate_Matrix
+Gateways details:
+https://wutheringwaves.wiki.gg/wiki/Fantasies_of_the_Thousand_Gateways
 
 ### Buling (internal name Douling)
 

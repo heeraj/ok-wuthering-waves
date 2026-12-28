@@ -18,28 +18,34 @@ SCOPE_SETTING = 'Adaptive Team Rotation'
 SCOPE_OFF = 'Off'
 SCOPE_BOSSES = 'Bosses and instances'
 SCOPE_ALL = 'All combat'
-SCOPE_OPTIONS = (SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL)
+SCOPE_ENDGAME = 'Endgame challenge (manual entry)'
+# Append so existing saved selections preserve their meaning.
+SCOPE_OPTIONS = (SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME)
 FARM_SETTING = 'Adaptive in on-demand combat tasks'
 
 
 def scope_applies(scope, *, in_world, boss, timed=False):
     """Unknown/old settings stay off. Instance detection is a HUD heuristic."""
-    return scope == SCOPE_ALL or (scope == SCOPE_BOSSES and (boss or timed or not in_world))
+    return scope in (SCOPE_ALL, SCOPE_ENDGAME) or (scope == SCOPE_BOSSES and (boss or timed or not in_world))
 
 
 class StageContinuity:
-    """Read-only countdown evidence for the gap between active waves.
+    """Read-only countdown evidence and manual endgame gap policy.
 
     A timer never authorizes attacks. Only fresh party HUD and the original
     combat detector can start a field. Unknown timers leave normal combat
-    detection unchanged; stale/frozen timer evidence is bounded.
+    detection unchanged outside the explicit manual endgame mode; stale/frozen
+    timer evidence is bounded.
     """
     TIMER_GRACE = 6.0
     FROZEN_LIMIT = 20.0
     HARD_LIMIT = 20 * 60
     POLL_INTERVAL = .5
+    MANUAL_GAP = 12.0
 
-    def __init__(self):
+    def __init__(self, manual_entry=False):
+        self.manual_entry = manual_entry
+        self.gap_deadline = None
         self.last_seen = None
         self.last_change = None
         self.first_seen = None
@@ -84,6 +90,30 @@ class StageContinuity:
                 and now - self.last_seen <= self.TIMER_GRACE
                 and now - self.last_change <= self.FROZEN_LIMIT
                 and now - self.first_seen <= self.HARD_LIMIT)
+
+    def begin_gap(self, now=None):
+        """Called only after an actual observed fight; never authorizes input.
+
+        The deadline is not extended by repeated enemy evidence until the
+        normal detector actually re-enters combat.
+        """
+        if self.manual_entry and self.gap_deadline is None:
+            now = time.monotonic() if now is None else now
+            self.gap_deadline = now + self.MANUAL_GAP
+
+    def clear_gap(self):
+        self.gap_deadline = None
+
+    def can_wait_for_enemy(self, now=None):
+        now = time.monotonic() if now is None else now
+        if self.ended:
+            return False
+        return self.can_wait(now) or (self.gap_deadline is not None and now < self.gap_deadline)
+
+    def can_bridge_active_field(self):
+        # The user's explicit endgame selection is enough to try a bounded
+        # read-only gap after losing the active HUD. Not enough to attack.
+        return not self.ended and (self.manual_entry or self.can_wait())
 
 
 def select_rotation(task):

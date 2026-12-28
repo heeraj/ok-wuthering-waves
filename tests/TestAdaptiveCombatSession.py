@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.task.adaptive_combat import (
-    AdaptiveCombatSession, SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL,
+    AdaptiveCombatSession, SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME,
     scope_applies, select_rotation, StageContinuity,
 )
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
@@ -58,6 +58,11 @@ class TestAdaptiveCombatScope(unittest.TestCase):
         self.assertTrue(scope_applies(SCOPE_BOSSES, in_world=True, boss=True))
         self.assertTrue(scope_applies(SCOPE_BOSSES, in_world=False, boss=False))
 
+    def test_manual_endgame_does_not_depend_on_world_or_boss_hud(self):
+        for world in (True, False):
+            for boss in (True, False):
+                self.assertTrue(scope_applies(SCOPE_ENDGAME, in_world=world, boss=boss))
+
     def test_dedicated_profiles_do_not_replay_tower_openers(self):
         task = task_with('Augusta', 'Iuno', 'ShoreKeeper', active=1)
         profile = select_rotation(task)
@@ -98,6 +103,36 @@ class TestStageContinuity(unittest.TestCase):
         self.assertFalse(stage.can_wait(107))
         stage.observe(173, True, 108)
         self.assertTrue(stage.can_wait(109))
+
+    def test_manual_endgame_gap_without_timer_is_bounded_and_not_extended(self):
+        stage = StageContinuity(manual_entry=True)
+        self.assertTrue(stage.can_bridge_active_field())
+        self.assertFalse(stage.can_wait_for_enemy(100))
+        stage.begin_gap(100)
+        self.assertTrue(stage.can_wait_for_enemy(109))
+        stage.begin_gap(109)
+        self.assertFalse(stage.can_wait_for_enemy(112))
+        stage.clear_gap()
+        self.assertFalse(stage.can_wait_for_enemy(113))
+        stage.begin_gap(114)
+        self.assertTrue(stage.can_wait_for_enemy(115))
+        self.assertIsNone(stage.first_seen)
+
+    def test_manual_endgame_cannot_wait_after_verified_timer_expiry(self):
+        stage = StageContinuity(manual_entry=True)
+        stage.observe(9, True, 100)
+        stage.begin_gap(101)
+        stage.observe(0, True, 102)
+        stage.observe(0, True, 103)
+        self.assertTrue(stage.ended)
+        self.assertFalse(stage.can_wait_for_enemy(104))
+        self.assertFalse(stage.can_bridge_active_field())
+
+    def test_normal_scope_never_waits_without_timer(self):
+        stage = StageContinuity()
+        stage.begin_gap(100)
+        self.assertFalse(stage.can_wait_for_enemy(101))
+        self.assertFalse(stage.can_bridge_active_field())
 
     def test_frozen_and_hidden_party_evidence_expires(self):
         stage = StageContinuity()

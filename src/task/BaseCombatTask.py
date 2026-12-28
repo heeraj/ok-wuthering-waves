@@ -14,7 +14,7 @@ from src.char.CharFactory import get_char_by_pos
 from src.combat.CombatCheck import CombatCheck
 from src.task.BaseWWTask import isolate_white_text_to_black, isolate_dim_text_to_black, binarize_for_matching
 from src.task.adaptive_combat import (AdaptiveCombatSession, FARM_SETTING, SCOPE_SETTING,
-                                      SCOPE_OFF, SCOPE_OPTIONS, SCOPE_BOSSES, StageContinuity, scope_applies, select_rotation)
+                                      SCOPE_OFF, SCOPE_OPTIONS, SCOPE_BOSSES, SCOPE_ALL, StageContinuity, scope_applies, select_rotation)
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
 from src.task.toa_team_rotation import RotationIncomplete
 
@@ -97,7 +97,7 @@ class BaseCombatTask(CombatCheck):
         except (AttributeError, KeyError):
             return None
         if (config is not None and config.get(FARM_SETTING, False) is True
-                and config.get(SCOPE_SETTING, SCOPE_OFF) in SCOPE_OPTIONS[1:]):
+                and config.get(SCOPE_SETTING, SCOPE_OFF) in (SCOPE_BOSSES, SCOPE_ALL)):
             return config
         return None
 
