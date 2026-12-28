@@ -29,6 +29,12 @@ class AugustaTeamRotation:
     SK_MAX_STALLED_STEPS = 6
     SK_MAX_FIELD_SECONDS = 25
     SK_PROGRESS = 0.02
+    # Two live runs reached the six-round limit during Augusta's second
+    # field entry, one at full Concerto but without the held burst. Allow
+    # a bounded, progress-aware recovery instead of swapping early.
+    AUGUSTA_MAX_RECOVERY_STEPS = 18
+    AUGUSTA_MAX_STALLED_STEPS = 10
+    AUGUSTA_MAX_FIELD_SECONDS = 42
 
     def __init__(self, task):
         self.task = task
@@ -38,6 +44,7 @@ class AugustaTeamRotation:
         self.liberation_seen = False
         self.iuno_heavy_seen = False
         self.augusta_burst_seen = False
+        self.augusta_recovery_progress = 0
         self.echo_requested = False
         self.sk_forte_attempted = False
         self.sk_basic_since_forte = 0.0
@@ -85,6 +92,7 @@ class AugustaTeamRotation:
         self.liberation_seen = False
         self.iuno_heavy_seen = False
         self.augusta_burst_seen = False
+        self.augusta_recovery_progress = 0
         self.echo_requested = False
         self.sk_forte_attempted = False
         self.sk_basic_since_forte = 0.0
@@ -186,6 +194,84 @@ class AugustaTeamRotation:
                 self.sk_liberation_at = started
         self._observe_actions(char)
 
+    def _recover_augusta(self, char):
+        """Resume from visible kit states, not an assumed combo position.
+
+        Concerto alone does not make the held Liberation ready. Use the
+        existing Majesty/Prowess icons, skill cooldown and airborne reader.
+        A marker transition is not proof of a landed hit. No blind parry
+        or dodge spam; the known Shorekeeper recovery only runs in air.
+        """
+        self._guard(char)
+        if not self.augusta_burst_seen and char.check_majesty() and self.task.use_liberation:
+            self.task.log_info('Tower rotation preview: Augusta recovery requests held Majesty')
+            char.perform_majesty()
+            self._guard(char)
+            self._observe_actions(char)
+            # Re-check the handoff immediately after the burst, rather than
+            # spending another basic-attack window or consuming an ability.
+            return
+
+        # Strike/Leap/Plunge themselves can be airborne, so a flying
+        # indicator alone is NOT evidence of knockback. If a skill is
+        # available, preserve the opportunity to finish the aerial chain.
+        flying = bool(char.flying())
+        aerial_skill = flying and char.resonance_available()
+        if flying and not aerial_skill:
+            requested = bool(char.shorekeeper_auto_dodge())
+            self._guard(char)
+            if char.flying():
+                char.wait_down(click=False)
+                self._guard(char)
+            airborne = bool(char.flying())
+            self.task.log_info(
+                f'Tower rotation preview: Augusta airborne recovery, '
+                f'Shorekeeper dodge requested={requested}, still_airborne={airborne}')
+            if airborne:
+                return  # no attack guesses before landing; next step is bounded
+
+        if aerial_skill:
+            self.task.log_info('Tower rotation preview: Augusta airborne skill available; continue skill chain')
+            char.click_resonance(time_out=0.8)
+            self._guard(char)
+            cooldown_seen = not char.resonance_available()
+            if cooldown_seen:
+                self.augusta_recovery_progress += 1
+            self.task.log_info(
+                f'Tower rotation preview: Augusta recovery aerial skill cooldown observed={cooldown_seen}')
+        elif char.check_prowess():
+            cleared = bool(char.perform_prowess())
+            self._guard(char)
+            if cleared:
+                self.augusta_recovery_progress += 1
+            self.task.log_info(f'Tower rotation preview: Augusta recovery Prowess marker cleared={cleared}')
+        elif (not self.augusta_burst_seen and char.liberation_available()
+              and self.task.use_liberation):
+            # R1 generates resources toward R2; the two abilities are not
+            # interchangeable. Do not count an input as a finished R2.
+            if self.task.wait_until(lambda: not char.liberation_available(),
+                                    post_action=char.send_liberation_key, time_out=1.5):
+                char.record_liberation_use()
+                self.task.log_info('Tower rotation preview: Augusta recovery regular Liberation marker changed')
+        elif char.resonance_available():
+            char.click_resonance(time_out=0.8)
+            self._guard(char)
+            cooldown_seen = not char.resonance_available()
+            if cooldown_seen:
+                self.augusta_recovery_progress += 1
+            self.task.log_info(
+                f'Tower rotation preview: Augusta recovery skill cooldown observed={cooldown_seen}')
+
+        self._guard(char)
+        self._observe_actions(char)
+        # If the prerequisite icon appeared (e.g., after R1 or Prowess),
+        # re-read it before adding filler. This also prevents losing a
+        # brief actionable R2 window to an unnecessary attack.
+        if not self.augusta_burst_seen and self.task.use_liberation and char.check_majesty():
+            return
+        char.continues_normal_attack(0.65, until_con_full=False)
+        self._observe_actions(char)
+
     def _recover(self, char):
         self._guard(char)
         if char.name == 'ShoreKeeper':
@@ -201,16 +287,8 @@ class AugustaTeamRotation:
             elif char.resonance_available():
                 char.click_resonance(time_out=0.8)
         elif char.name == 'Augusta':
-            if not self.augusta_burst_seen and char.check_majesty() and self.task.use_liberation:
-                char.perform_majesty()
-            elif char.check_prowess():
-                char.perform_prowess()
-            elif char.liberation_available() and self.task.use_liberation:
-                if self.task.wait_until(lambda: not char.liberation_available(),
-                                        post_action=char.send_liberation_key, time_out=1.5):
-                    char.record_liberation_use()
-            elif char.resonance_available():
-                char.click_resonance(time_out=0.8)
+            self._recover_augusta(char)
+            return
         self._guard(char)
         char.continues_normal_attack(0.65, until_con_full=False)
         self._observe_actions(char)
@@ -220,10 +298,13 @@ class AugustaTeamRotation:
             raise RotationIncomplete('switch request from unexpected character')
         self._observe_actions(char)
         shorekeeper = char.name == 'ShoreKeeper'
-        max_steps = self.SK_MAX_RECOVERY_STEPS if shorekeeper else self.MAX_RECOVERY_STEPS
+        augusta = char.name == 'Augusta'
+        max_steps = (self.SK_MAX_RECOVERY_STEPS if shorekeeper else
+                     self.AUGUSTA_MAX_RECOVERY_STEPS if augusta else self.MAX_RECOVERY_STEPS)
         best_con = -1.0
         stalled = 0
-        had_liberation = self.liberation_seen
+        progress_marker = (self.liberation_seen, self.augusta_burst_seen,
+                           self.augusta_recovery_progress)
         stop_reason = 'bounded recovery exhausted'
         for step in range(max_steps + 1):
             con = self._observe_con(char)
@@ -253,20 +334,27 @@ class AugustaTeamRotation:
                 return
             if step == max_steps:
                 break
-            if shorekeeper:
+            if shorekeeper or augusta:
                 # A progressing ring should not be stopped just because
                 # six recovery rounds elapsed. Still fail safely on a
                 # genuinely stalled gauge or a hard time/step limit.
-                if con - best_con >= self.SK_PROGRESS or self.liberation_seen != had_liberation:
+                # At full Concerto Augusta may still be building Majesty:
+                # verified prerequisite transitions count as progress too.
+                observed = (self.liberation_seen, self.augusta_burst_seen,
+                            self.augusta_recovery_progress)
+                if con - best_con >= self.SK_PROGRESS or observed != progress_marker:
                     stalled = 0
                     best_con = max(best_con, con)
                 else:
                     stalled += 1
-                had_liberation = self.liberation_seen
-                if stalled >= self.SK_MAX_STALLED_STEPS:
-                    stop_reason = f'Concerto/Liberation stalled at {con:.0%}'
+                progress_marker = observed
+                stall_limit = self.SK_MAX_STALLED_STEPS if shorekeeper else self.AUGUSTA_MAX_STALLED_STEPS
+                field_limit = self.SK_MAX_FIELD_SECONDS if shorekeeper else self.AUGUSTA_MAX_FIELD_SECONDS
+                if stalled >= stall_limit:
+                    stop_reason = (f'Concerto/Liberation stalled at {con:.0%}' if shorekeeper else
+                                   f'Augusta prerequisites stalled at {con:.0%} Concerto')
                     break
-                if time.monotonic() - self.field_started_monotonic >= self.SK_MAX_FIELD_SECONDS:
+                if time.monotonic() - self.field_started_monotonic >= field_limit:
                     stop_reason = f'field-time limit reached at {con:.0%} Concerto'
                     break
             self.task.log_info(
@@ -278,3 +366,4 @@ class AugustaTeamRotation:
         raise RotationIncomplete(
             f'{char.name}: handoff requirements not observed ({stop_reason}); '
             'no premature switch made')
+
