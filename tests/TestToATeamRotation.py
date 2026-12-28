@@ -95,6 +95,132 @@ class TestToATeamRotation(unittest.TestCase):
         AugustaTeamRotation._recover(self.profile, char)
         char.perform_majesty.assert_called_once_with()
         char.send_liberation_key.assert_not_called()
+        char.continues_normal_attack.assert_not_called()
+
+    def test_augusta_replays_progressing_second_rotation_beyond_six_steps(self):
+        char = self.select(0)
+        readings = [.62, .68, .71, .72, .81, .94, .97, 1, 1]
+        self.task.get_current_con.side_effect = readings
+
+        def recovery(_):
+            if self.profile._recover.call_count == 7:
+                self.profile.augusta_burst_seen = True
+
+        self.profile._recover.side_effect = recovery
+        self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile._recover.call_count, 7)
+        self.assertEqual(char.current_con, 1)
+
+    def test_augusta_full_concerto_waits_for_recovered_majesty(self):
+        char = self.select(0)
+        # Reproduce the second run: full ring, R1 finally used, but R2
+        # not ready before the former six-step cap.
+        def concerto():
+            step = self.profile._recover.call_count
+            return [.79, .79, .89, 1][min(step, 3)]
+
+        def recovery(_):
+            step = self.profile._recover.call_count
+            if step == 4:
+                self.profile.liberation_seen = True
+            if step == 7:
+                self.profile.augusta_recovery_progress += 1
+            if step == 9:
+                self.profile.augusta_burst_seen = True
+
+        self.task.get_current_con.side_effect = concerto
+        self.profile._recover.side_effect = recovery
+        self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile._recover.call_count, 9)
+        self.assertTrue(self.profile.augusta_burst_seen)
+
+    def test_augusta_full_concerto_without_burst_still_stops_bounded(self):
+        char = self.select(0)
+        self.task.get_current_con.return_value = 1
+        with self.assertRaisesRegex(RotationIncomplete, 'prerequisites stalled at 100%'):
+            self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile._recover.call_count, self.profile.AUGUSTA_MAX_STALLED_STEPS)
+
+    def test_augusta_field_time_limit_even_if_ring_is_progressing(self):
+        char = self.select(0)
+        self.task.get_current_con.return_value = .94
+        self.profile.field_started_monotonic -= self.profile.AUGUSTA_MAX_FIELD_SECONDS + 1
+        with self.assertRaisesRegex(RotationIncomplete, 'field-time limit'):
+            self.profile.prepare_handoff(char)
+        self.profile._recover.assert_not_called()
+
+    def test_augusta_recovery_no_attacks_while_still_airborne(self):
+        char = self.select(0)
+        char.check_majesty.return_value = False
+        char.flying.return_value = True
+        char.resonance_available.return_value = False
+        char.shorekeeper_auto_dodge.return_value = False
+        AugustaTeamRotation._recover(self.profile, char)
+        char.shorekeeper_auto_dodge.assert_called_once_with()
+        char.wait_down.assert_called_once_with(click=False)
+        char.perform_prowess.assert_not_called()
+        char.click_resonance.assert_not_called()
+        char.continues_normal_attack.assert_not_called()
+
+    def test_augusta_airborne_recovery_resumes_on_landing(self):
+        char = self.select(0)
+        char.check_majesty.return_value = False
+        char.flying.side_effect = [True, False, False]
+        char.resonance_available.return_value = False
+        char.shorekeeper_auto_dodge.return_value = True
+        char.check_prowess.return_value = True
+        char.perform_prowess.return_value = True
+        AugustaTeamRotation._recover(self.profile, char)
+        char.shorekeeper_auto_dodge.assert_called_once_with()
+        char.wait_down.assert_not_called()
+        char.perform_prowess.assert_called_once_with()
+        self.assertEqual(self.profile.augusta_recovery_progress, 1)
+
+    def test_augusta_airborne_skill_chain_is_not_canceled_by_dodge(self):
+        char = self.select(0)
+        char.check_majesty.return_value = False
+        char.flying.return_value = True
+        char.resonance_available.side_effect = [True, False]
+        AugustaTeamRotation._recover(self.profile, char)
+        char.shorekeeper_auto_dodge.assert_not_called()
+        char.wait_down.assert_not_called()
+        char.click_resonance.assert_called_once_with(time_out=0.8)
+        self.assertEqual(self.profile.augusta_recovery_progress, 1)
+
+    def test_augusta_no_blind_dodge_or_progress_for_unconfirmed_skill(self):
+        char = self.select(0)
+        char.check_majesty.return_value = False
+        char.flying.return_value = False
+        char.check_prowess.return_value = False
+        char.liberation_available.return_value = False
+        char.resonance_available.return_value = True
+        AugustaTeamRotation._recover(self.profile, char)
+        char.shorekeeper_auto_dodge.assert_not_called()
+        char.click_resonance.assert_called_once_with(time_out=0.8)
+        self.assertEqual(self.profile.augusta_recovery_progress, 0)
+
+    def test_augusta_skill_cooldown_transition_counts_as_progress(self):
+        char = self.select(0)
+        char.check_majesty.return_value = False
+        char.flying.return_value = False
+        char.check_prowess.return_value = False
+        char.liberation_available.return_value = False
+        char.resonance_available.side_effect = [True, False]
+        AugustaTeamRotation._recover(self.profile, char)
+        self.assertEqual(self.profile.augusta_recovery_progress, 1)
+
+    def test_augusta_recovery_hud_loss_after_dodge_stops(self):
+        char = self.select(0)
+        char.check_majesty.return_value = False
+        char.flying.return_value = True
+        char.resonance_available.return_value = False
+        # Fail when checking after the dodge helper.
+        char.shorekeeper_auto_dodge.side_effect = lambda: setattr(
+            self.task._rotation_ready, 'return_value', False)
+        with self.assertRaisesRegex(RotationIncomplete, 'challenge HUD unavailable'):
+            AugustaTeamRotation._recover(self.profile, char)
+        char.wait_down.assert_not_called()
+        char.continues_normal_attack.assert_not_called()
 
     def test_shorekeeper_echo_at_verified_handoff(self):
         char = self.completed(2)
@@ -203,3 +329,4 @@ class TestToATeamRotation(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
