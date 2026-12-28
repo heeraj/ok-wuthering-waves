@@ -10,6 +10,9 @@ from src.task.TowerOfAdversityTask import ToAScreen, TowerOfAdversityTask
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.toa_results import ToAOutcome, ToAResult
 from src.task.toa_team_rotation import OPENER_SETTING, PROFILE_SETTING, RotationIncomplete
+from src.task.toa_guided_rotation import (ROTATION_SETTING, LEGACY_PROFILE, PROFILE_OPTIONS,
+                                          AUGUSTA_PROFILE, GENERIC_PROFILE, LINGYANG_PROFILE,
+                                          CARLOTTA_PROFILE, GUIDED_ORDERS, GuidedTeamRotation)
 
 
 class TestTowerOfAdversityTask(unittest.TestCase):
@@ -32,12 +35,20 @@ class TestTowerOfAdversityTask(unittest.TestCase):
             'Retry Successful Clears Below Target Stars': False,
             PROFILE_SETTING: False,
             OPENER_SETTING: False,
+            ROTATION_SETTING: LEGACY_PROFILE,
         }
         for key, value in expected.items():
             with self.subTest(key=key):
                 self.assertIs(type(self.task.default_config[key]), type(value))
                 self.assertEqual(value, self.task.default_config[key])
                 self.assertIn(key, self.task.config_description)
+
+    def test_rotation_dropdown_and_validation(self):
+        self.assertEqual(self.task.config_type[ROTATION_SETTING],
+                         {'type': 'drop_down', 'options': list(PROFILE_OPTIONS)})
+        for choice in PROFILE_OPTIONS:
+            self.assertIsNone(self.task.validate_config(ROTATION_SETTING, choice))
+        self.assertTrue(self.task.validate_config(ROTATION_SETTING, 'Nonexistent team'))
 
     def test_registration_is_manual_one_time_task(self):
         registration = ['src.task.TowerOfAdversityTask', 'TowerOfAdversityTask']
@@ -356,6 +367,59 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.task.send_key.assert_called_once_with('f')
         self.task._run_tower_combat.assert_called_once()
 
+    def _mock_guided_party(self, choice, opener, party=None):
+        self.mock_run()
+        self.task.config[ROTATION_SETTING] = choice
+        self.task.chars = [SimpleNamespace(name=name, index=i, has_intro=False)
+                           for i, name in enumerate(party or GUIDED_ORDERS[choice])]
+        char = next(c for c in self.task.chars if c.name == opener)
+        self.task.get_current_char.return_value = char
+        self.task.in_team = Mock(return_value=(True, char.index, len(self.task.chars)))
+
+    def test_guided_selection_arms_exact_party_even_with_legacy_toggle_off(self):
+        for choice, opener in [(LINGYANG_PROFILE, 'Sanhua'), (CARLOTTA_PROFILE, 'Carlotta')]:
+            with self.subTest(choice=choice):
+                self._mock_guided_party(choice, opener)
+                self.task.config[PROFILE_SETTING] = False
+                def combat():
+                    self.assertIsInstance(self.task._toa_team_rotation, GuidedTeamRotation)
+                    self.assertEqual(self.task._toa_team_rotation.profile, choice)
+                self.task._run_tower_combat.side_effect = combat
+                self.task._run_attempt(True)
+                self.task.send_key.assert_called_once_with('f')
+                self.task._run_tower_combat.assert_called_once()
+
+    def test_guided_selection_mismatch_or_wrong_opener_never_starts(self):
+        for party, opener in [(('Carlotta', 'Zhezhi', 'ShoreKeeper'), 'Carlotta'),
+                              (('Carlotta', 'Zhezhi', 'Mornye'), 'Zhezhi')]:
+            with self.subTest(party=party, opener=opener):
+                self._mock_guided_party(CARLOTTA_PROFILE, opener, party)
+                self.task._run_attempt(True)
+                self.task.send_key.assert_not_called()
+
+    def test_explicit_generic_profile_overrides_legacy_augusta_toggle(self):
+        self.mock_run()
+        self.task.config[ROTATION_SETTING] = GENERIC_PROFILE
+        self.task.config[PROFILE_SETTING] = True
+        def combat():
+            self.assertIsNone(self.task._toa_team_rotation)
+        self.task._run_tower_combat.side_effect = combat
+        self.task._run_attempt(True)
+        self.task.send_key.assert_called_once_with('f')
+        self.task._run_tower_combat.assert_called_once()
+
+    def test_explicit_augusta_selection_without_legacy_toggle(self):
+        self._mock_preview_opening(2, augusta_first=False)
+        self.task.config[PROFILE_SETTING] = False
+        self.task.config[ROTATION_SETTING] = AUGUSTA_PROFILE
+        def combat():
+            self.assertIsNotNone(self.task._toa_team_rotation)
+            self.assertFalse(self.task._toa_team_rotation.opener_pending)
+        self.task._run_tower_combat.side_effect = combat
+        self.task._run_attempt(True)
+        self.task.send_key.assert_called_once_with('f')
+        self.task._run_tower_combat.assert_called_once()
+
     def test_manual_start_waits_without_pressing_f(self):
         self.mock_run()
         self.task.config['Automatically Start Challenge'] = False
@@ -649,6 +713,41 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         with patch.object(BaseCombatTask, 'switch_next_char'):
             with self.assertRaisesRegex(RotationIncomplete, 'switch not confirmed'):
                 self.task.switch_next_char(char)
+
+    def test_guided_carlotta_setup_switches_without_free_intro(self):
+        self._mock_guided_party(CARLOTTA_PROFILE, 'Carlotta')
+        profile = GuidedTeamRotation(self.task, CARLOTTA_PROFILE)
+        profile.setup_in_progress = True
+        self.task._toa_team_rotation = profile
+        char = self.task.get_current_char()
+        target = profile.next_target(char, False)
+        self.task.get_current_char.return_value = target
+        with patch.object(BaseCombatTask, 'switch_next_char') as switch:
+            self.task.switch_next_char(char, free_intro=True)
+            switch.assert_called_once_with(char, None, False, False)
+        self.assertEqual(target.name, 'Mornye')
+
+    def test_guided_handoff_blocks_incomplete_combo(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua')
+        profile = GuidedTeamRotation(self.task, LINGYANG_PROFILE)
+        self.task._toa_team_rotation = profile
+        profile.actor = self.task.get_current_char()
+        profile.ready = False
+        with patch.object(BaseCombatTask, 'switch_next_char') as switch:
+            with self.assertRaises(RotationIncomplete):
+                self.task.switch_next_char(profile.actor, free_intro=True)
+            switch.assert_not_called()
+
+    def test_guided_transition_gate_requires_party_hud_and_timer(self):
+        self.mock_active_combat(remaining=234.2)
+        self.task.chars = [SimpleNamespace(name=name, index=i)
+                           for i, name in enumerate(GUIDED_ORDERS[LINGYANG_PROFILE])]
+        self.task._toa_team_rotation = GuidedTeamRotation(self.task, LINGYANG_PROFILE)
+        char, target = self.task.chars
+        with patch('src.task.TowerOfAdversityTask.time.time', return_value=1006), \
+             patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+            self.assertFalse(self.task._switch_transition_ready(char, target, True, 1000, False))
+            self.assertTrue(self.task._switch_transition_ready(char, target, True, 1000, True))
 
     def test_preview_shorekeeper_transition_waits_for_hud_past_old_deadline(self):
         self.mock_active_combat(remaining=234.2)

@@ -10,6 +10,9 @@ from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
 from src.task.toa_team_rotation import (AugustaTeamRotation, OPENER_SETTING, PROFILE_SETTING, RotationIncomplete, matching_team)
+from src.task.toa_guided_rotation import (ROTATION_SETTING, PROFILE_OPTIONS, LEGACY_PROFILE, GENERIC_PROFILE,
+                                          AUGUSTA_PROFILE, GUIDED_ORDERS, GUIDED_OPENERS,
+                                          GuidedTeamRotation, guided_team_matches, selected_profile)
 from src.task.toa_results import (CONFIRM_SCORE_TEXT, CONFIRM_TEXT, FAILURE_TEXT, OVERWRITE_TEXT,
                                   RECHALLENGE_TEXT, RETURN_TEXT, SAME_TEAM_TEXT, SUCCESS_TEXT,
                                   TIMEOUT_TEXT, ToAOutcome, ToAResult, decide_retry, normalize,
@@ -95,7 +98,9 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Retry Successful Clears Below Target Stars': False,
             PROFILE_SETTING: False,
             OPENER_SETTING: False,
+            ROTATION_SETTING: LEGACY_PROFILE,
         })
+        self.config_type[ROTATION_SETTING] = {'type': 'drop_down', 'options': list(PROFILE_OPTIONS)}
         self.config_description.update({
             'Target Stars': 'Desired stars (0 means any clear; 1 to 3 for a specific target).',
             'Maximum Retries': 'Additional attempts after the first attempt (0 to 10).',
@@ -105,12 +110,16 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Retry Failed Challenges': 'Retry defeats and challenge timeouts within the retry limit.',
             'Stop When Target Stars Are Achieved': 'Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit.',
             'Retry Successful Clears Below Target Stars': 'Retry a successful clear below the target; otherwise stop and report it.',
+            ROTATION_SETTING: 'Choose an exact party rotation, or Existing settings to preserve the old Augusta toggle. Explicit profiles require the matching party; no silent fallback.',
             PROFILE_SETTING: 'Experimental full-Concerto handoff for Augusta / Iuno (Stonard) / Shorekeeper (Variation). Start with Shorekeeper unless Augusta First Opener is enabled. Stops if required HUD evidence is missing.',
             OPENER_SETTING: 'Optional Augusta-first skill setup for the team preview only. Select Augusta in the arena; waits before F, then uses one skill and switches to Shorekeeper. Passive not verified.',
         })
 
     def validate_config(self, key, value):
-        if key == 'Target Stars':
+        if key == ROTATION_SETTING:
+            if value not in PROFILE_OPTIONS:
+                return self.tr('Select a valid Tower rotation profile.')
+        elif key == 'Target Stars':
             if type(value) is not int or not 0 <= value <= 3:
                 return self.tr('Target Stars must be an integer from 0 to 3.')
         elif key == 'Maximum Retries':
@@ -384,22 +393,25 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         return super()._choose_switch_target(current_char, has_intro, target_low_con)
 
     def _switch_transition_ready(self, current_char, switch_to, has_intro, started_at, in_team=None):
-        """Allow a bounded, read-only wait for the Augusta -> Shorekeeper Intro.
+        """Allow a bounded, read-only wait for guided switches and Augusta -> Shorekeeper.
 
         Keep the shared switch and its bookkeeping. Do not send extra keys
         or attacks during a missing party HUD, and do not resume inputs on
         stale timer evidence. Other switches retain the existing behavior.
         """
         opening = getattr(self._toa_team_rotation, 'opener_in_progress', False) is True
-        if (self._toa_team_rotation is None or not (has_intro or opening)
-                or current_char.name != 'Augusta' or switch_to.name != 'ShoreKeeper'):
+        guided = isinstance(self._toa_team_rotation, GuidedTeamRotation)
+        augusta_transition = (self._toa_team_rotation is not None and (has_intro or opening)
+                              and current_char.name == 'Augusta' and switch_to.name == 'ShoreKeeper')
+        if not (guided or augusta_transition):
             return super()._switch_transition_ready(current_char, switch_to, has_intro, started_at, in_team)
+        transition = f'{current_char.name} -> {switch_to.name}'
         now = time.monotonic()
         if (not self._toa_combat_active or not self._in_combat or now >= self._toa_deadline
                 or time.time() - started_at >= self.PREVIEW_SHOREKEEPER_SWITCH_GRACE):
-            raise RotationIncomplete('Augusta -> Shorekeeper Intro transition timed out or combat ended')
+            raise RotationIncomplete(f'{transition} transition timed out or combat ended')
         if self._world_visible() or self.find_one('revive_confirm_hcenter_vcenter', threshold=0.8):
-            raise RotationIncomplete('Augusta -> Shorekeeper transition: arena left or party defeated')
+            raise RotationIncomplete(f'{transition} transition: arena left or party defeated')
         if in_team is None:
             in_team = self.in_team()[0]
         # The timer can remain visible and frozen through a Tune Break
@@ -408,10 +420,10 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         remaining = self.get_abyss_remaining_time(force=bool(in_team))
         if remaining is not None and remaining <= 0:
             self._toa_timer_expired = True
-            raise RotationIncomplete('Augusta -> Shorekeeper transition: Tower timer expired')
+            raise RotationIncomplete(f'{transition} transition: Tower timer expired')
         if remaining is None and self._toa_attempt_confirmed:
             if self.recognize_challenge_result().outcome != ToAOutcome.UNKNOWN:
-                raise RotationIncomplete('Augusta -> Shorekeeper transition: Tower result visible')
+                raise RotationIncomplete(f'{transition} transition: Tower result visible')
         if not in_team or remaining is None:
             return False
         self._toa_last_timer_seen = now
@@ -421,6 +433,18 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         if self._toa_team_rotation is None:
             return super().switch_next_char(current_char, post_action, free_intro, target_low_con)
         profile = self._toa_team_rotation
+        if isinstance(profile, GuidedTeamRotation) and profile.setup_in_progress:
+            if (current_char.name != 'Carlotta' or not profile.opener_pending
+                    or not guided_team_matches(profile.profile, self.chars)):
+                raise RotationIncomplete('invalid Carlotta setup handoff')
+            target = profile.next_target(current_char, False)
+            if target.name != 'Mornye':
+                raise RotationIncomplete('Carlotta opener target not verified')
+            super().switch_next_char(current_char, post_action, False, target_low_con)
+            if self.get_current_char() is not target:
+                raise RotationIncomplete('Carlotta opener switch not confirmed')
+            self.log_info(f'Tower guided: confirmed Carlotta setup -> Mornye, intro={target.has_intro}')
+            return
         if profile.opener_in_progress is True:
             if current_char.name != 'Augusta' or not profile.opener_pending or not matching_team(self.chars):
                 raise RotationIncomplete('invalid Augusta-first opener handoff')
@@ -599,9 +623,21 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             if not self.load_chars() or self.get_current_char() is None:
                 self.log_info('Tower team could not be loaded; stopped before starting.', notify=True)
                 return ToAResult()
-            preview = bool(self.config.get(PROFILE_SETTING, False))
+            choice = selected_profile(self.config, PROFILE_SETTING)
+            if choice not in PROFILE_OPTIONS:
+                self.log_info('Unknown Tower rotation selection; stopped before starting.', notify=True)
+                return ToAResult()
+            preview = choice == AUGUSTA_PROFILE
+            guided = choice in GUIDED_ORDERS
             augusta_first = preview and bool(self.config.get(OPENER_SETTING, False))
-            opener_name = 'Augusta' if augusta_first else 'ShoreKeeper'
+            opener_name = GUIDED_OPENERS[choice] if guided else ('Augusta' if augusta_first else 'ShoreKeeper')
+            if guided:
+                if not guided_team_matches(choice, self.chars) or not self.use_liberation:
+                    self.log_info(f'Tower rotation requires {choice} and Use Liberation; stopped before starting.', notify=True)
+                    return ToAResult()
+                if self.get_current_char().name != opener_name:
+                    self.log_info(f'Tower guided: select {opener_name} as active before starting.', notify=True)
+                    return ToAResult()
             if preview:
                 if not matching_team(self.chars) or not self.use_liberation:
                     self.log_info('Tower rotation preview requires Augusta, Iuno, Shorekeeper and Use Liberation. Stopped before starting.', notify=True)
@@ -617,10 +653,10 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 self.log_info('Tower start prompt no longer verified; stopped.', notify=True)
                 return ToAResult()
 
-            if augusta_first:
+            if augusta_first or guided:
                 in_team, index, _ = self.in_team()
                 if not in_team or index != self.get_current_char().index:
-                    self.log_info('Tower Augusta opener: active character changed during preparation; stopped.', notify=True)
+                    self.log_info('Tower opener: active character changed during preparation; stopped.', notify=True)
                     return ToAResult()
 
             if auto_start:
@@ -648,6 +684,12 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 self._toa_team_rotation = AugustaTeamRotation(self, augusta_first=augusta_first)
                 prefix = 'Augusta (one-time skill setup) -> ' if augusta_first else ''
                 self.log_info(f'Tower rotation preview enabled: {prefix}Shorekeeper -> Iuno -> Augusta.', notify=True)
+            elif guided:
+                if not guided_team_matches(choice, self.chars) or self.get_current_char().name != opener_name:
+                    self.log_info('Tower guided: party or opener changed after challenge start; stopped.', notify=True)
+                    return ToAResult()
+                self._toa_team_rotation = GuidedTeamRotation(self, choice)
+                self.log_info(f'Tower guided enabled: {choice}. Experimental HUD-based rotation.', notify=True)
             now = time.monotonic()
             self._toa_last_timer_seen = now
             self._toa_deadline = now + self.MAX_COMBAT_SECONDS
@@ -689,7 +731,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
 
         target = self.config.get('Target Stars', 3)
         maximum = self.config.get('Maximum Retries', 3)
-        if self.validate_config('Target Stars', target) or self.validate_config('Maximum Retries', maximum):
+        if (self.validate_config('Target Stars', target) or self.validate_config('Maximum Retries', maximum)
+                or self.validate_config(ROTATION_SETTING, self.config.get(ROTATION_SETTING, LEGACY_PROFILE))):
             self.log_info('Invalid Tower target or retry count; no game actions were taken.', notify=True)
             return
 

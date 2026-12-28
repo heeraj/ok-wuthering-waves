@@ -1,0 +1,373 @@
+"""Opt-in Tower-only team profiles. Guides define action order; HUD evidence
+and bounded recovery govern the actual handoff. Not frame-perfect macros.
+"""
+import time
+
+from src.task.toa_team_rotation import RotationIncomplete
+
+ROTATION_SETTING = 'Rotation Profile'
+LEGACY_PROFILE = 'Existing settings'
+GENERIC_PROFILE = 'Generic Auto Combat'
+AUGUSTA_PROFILE = 'Augusta / Iuno / Shorekeeper'
+LINGYANG_PROFILE = 'Lingyang / Sanhua'
+CARLOTTA_PROFILE = 'Carlotta / Zhezhi / Mornye'
+PROFILE_OPTIONS = (LEGACY_PROFILE, GENERIC_PROFILE, AUGUSTA_PROFILE, LINGYANG_PROFILE, CARLOTTA_PROFILE)
+GUIDED_ORDERS = {
+    LINGYANG_PROFILE: ('Sanhua', 'Lingyang'),
+    CARLOTTA_PROFILE: ('Mornye', 'Zhezhi', 'Carlotta'),
+}
+GUIDED_OPENERS = {LINGYANG_PROFILE: 'Sanhua', CARLOTTA_PROFILE: 'Carlotta'}
+
+
+def selected_profile(config, legacy_setting):
+    choice = config.get(ROTATION_SETTING, LEGACY_PROFILE)
+    if choice == LEGACY_PROFILE:
+        return AUGUSTA_PROFILE if config.get(legacy_setting, False) else GENERIC_PROFILE
+    return choice
+
+
+def guided_team_matches(profile, chars):
+    order = GUIDED_ORDERS.get(profile, ())
+    return (bool(order) and len(chars) == len(order)
+            and {getattr(c, 'name', None) for c in chars} == set(order)
+            and {getattr(c, 'index', None) for c in chars} == set(range(len(order))))
+
+
+class GuidedTeamRotation:
+    MAX_STEPS = 36
+    MAX_FIELD_SECONDS = 38
+    MAX_STALLED_STEPS = 10
+
+    def __init__(self, task, profile):
+        if not guided_team_matches(profile, task.chars):
+            raise RotationIncomplete('selected rotation does not match detected party')
+        self.task = task
+        self.profile = profile
+        self.order = GUIDED_ORDERS[profile]
+        self.opener_pending = profile == CARLOTTA_PROFILE
+        # This flag is for the legacy Augusta opener only. A distinct flag
+        # prevents accidental use of Augusta-specific handoff conditions.
+        self.opener_in_progress = False
+        self.setup_in_progress = False
+        self.actor = None
+
+    def next_target(self, current, has_intro):
+        if not guided_team_matches(self.profile, self.task.chars):
+            return current
+        if self.setup_in_progress and current.name == 'Carlotta':
+            name = 'Mornye'
+        elif has_intro and current.name in self.order:
+            name = self.order[(self.order.index(current.name) + 1) % len(self.order)]
+        else:
+            return current
+        return next(c for c in self.task.chars if c.name == name)
+
+    def _guard(self, char):
+        if not self.task._rotation_ready():
+            raise RotationIncomplete('guided rotation: challenge HUD unavailable')
+        in_team, index, count = self.task.in_team()
+        if (not in_team or index != char.index or count != len(self.order)
+                or self.task.get_current_char() is not char):
+            raise RotationIncomplete('guided rotation: active party slot uncertain')
+
+    def _con(self, char):
+        self._guard(char)
+        con = self.task.get_current_con()
+        if con == 1:
+            self.task.next_frame()
+            self._guard(char)
+            con = self.task.get_current_con()
+        char.current_con = con
+        return con
+
+    def _basic(self, char, seconds=.7):
+        self._guard(char)
+        char.continues_normal_attack(seconds, until_con_full=False)
+
+    def _skill(self, char, timeout=.9):
+        self._guard(char)
+        if not char.resonance_available():
+            return False
+        requested = bool(char.click_resonance(time_out=timeout, send_click=False)[0])
+        self._guard(char)
+        return requested
+
+    def _lib(self, char):
+        self._guard(char)
+        if char.liberation_available() and char.click_liberation(click_f=False):
+            self._guard(char)
+            self.lib_count += 1
+            self.task.log_info(f'Tower guided: {char.name} Liberation HUD return #{self.lib_count}')
+            return True
+        return False
+
+    def _hold(self, char, duration):
+        self._guard(char)
+        self.task.mouse_down()
+        try:
+            char.sleep(duration)
+        finally:
+            self.task.mouse_up()
+        char.sleep(.15)
+        self._guard(char)
+
+    def _forte(self, char, marker):
+        # Check the marker before and after; never interpret a sent input
+        # alone as a successful Forte cast.
+        self._guard(char)
+        if not marker():
+            return False
+        self.task.mouse_down()
+        try:
+            cleared = bool(self.task.wait_until(lambda: not marker(), time_out=2))
+        finally:
+            self.task.mouse_up()
+        char.sleep(.15)
+        self._guard(char)
+        return cleared and not marker()
+
+    def _start_field(self, char):
+        self.actor = char
+        self.started = time.monotonic()
+        self.lib_count = 0
+        self.skill_requested = False
+        self.heavy_requested = False
+        self.forte_seen = False
+        self.followup = False
+        self.blue_seen = False
+        self.blue_casts = 0
+        self.lion_started = None
+        self.lion_steps = 0
+        self.ready = False
+        self.echo_requested = False
+        char.last_perform = time.time()
+        self._guard(char)
+        self.task.log_info(f'Tower guided: {char.name} entry intro={char.has_intro}')
+        char.wait_intro(click=False)
+        self._guard(char)
+
+    def _carlotta_setup(self, char):
+        if char.name != 'Carlotta':
+            raise RotationIncomplete('Carlotta opener requires Carlotta active')
+        # E and follow-up E before refreshing the team's support buffs.
+        for _ in range(6):
+            self._skill(char, timeout=1.2)
+            self._guard(char)
+            # A quarter of the gauge plus skill cooldown is the setup
+            # evidence, rather than counting individual key presses.
+            if char.get_forte() >= 1 and char.has_cd('resonance'):
+                self.setup_in_progress = True
+                try:
+                    self.task.log_info('Tower guided: Carlotta initial Substance and skill cooldown observed')
+                    self._con(char)
+                    self.task.switch_next_char(char)
+                    self.opener_pending = False
+                finally:
+                    self.setup_in_progress = False
+                return
+            char.sleep(.2)
+        raise RotationIncomplete('Carlotta opener: Substance/cooldown not observed; no early swap')
+
+    def _sanhua_step(self, char):
+        # Ice creation before release; use the existing timing calibration
+        # as a request, never as proof of a detonation hitting the target.
+        if not self.skill_requested:
+            self.skill_requested = self._skill(char)
+            if not self.skill_requested:
+                self._basic(char)
+                return
+        if not self.lib_count:
+            self._lib(char)
+        before = self._con(char)
+        if not self.heavy_requested or before != 1:
+            self._hold(char, .85)
+            self.heavy_requested = True
+            char.sleep(.65)
+            after = self._con(char)
+            self.task.log_info(f'Tower guided: Sanhua timed heavy requested, Concerto {before:.0%} -> {after:.0%}')
+            self.ready = bool(self.skill_requested and self.lib_count and self.heavy_requested)
+            if after != 1:
+                self._basic(char, .55)
+        else:
+            self.ready = bool(self.skill_requested and self.lib_count and self.heavy_requested)
+            if not self.ready:
+                self._basic(char, .55)
+
+    def _lingyang_step(self, char):
+        if not self.lib_count:
+            if not self._lib(char):
+                if not self._skill(char):
+                    self._basic(char)
+                return
+        if not self.forte_seen:
+            marker = char.is_mouse_forte_full
+            if not marker() and char.is_forte_full():
+                marker = char.is_forte_full
+            if self._forte(char, marker):
+                self.forte_seen = True
+                self.lion_started = time.monotonic()
+                self.task.log_info('Tower guided: Lingyang Forte marker cleared; starting Lion window')
+            else:
+                if not self._skill(char):
+                    self._basic(char)
+                return
+        # The Sanhua buff favors alternating basics/skills. Preserve the
+        # burst window even if Concerto reaches full early. Finisher input
+        # is timed, not independently identified as Stormy Kicks.
+        if not self.followup:
+            self._basic(char, .6)
+            self._skill(char, .7)
+            self.lion_steps += 1
+            if time.monotonic() - self.lion_started >= 9.0 and self.lion_steps >= 4:
+                self._basic(char, .6)
+                self.followup = True
+                self.task.log_info('Tower guided: Lingyang Lion window completed; finisher requested')
+        else:
+            self._basic(char, .55)
+        self.ready = self.forte_seen and self.followup and self.lib_count > 0
+
+    def _mornye_step(self, char):
+        if not self.forte_seen:
+            if not char.on_air():
+                if char.is_mouse_forte_full():
+                    self._hold(char, .5)
+                else:
+                    self._basic(char, .9)
+                    self._skill(char)
+                return
+            # Use actual airborne marker and full Forte, not a fixed combo.
+            self._basic(char, .9)
+            self._skill(char)
+            if char.on_air() and self._forte(char, char.is_mouse_forte_full):
+                self.forte_seen = True
+                self.task.log_info('Tower guided: Mornye airborne Forte marker cleared')
+        if self.forte_seen and not self.lib_count:
+            self._lib(char)
+        self.ready = self.forte_seen and self.lib_count > 0
+        if not self.ready or self._con(char) != 1:
+            self._basic(char, .55)
+            self._skill(char)
+
+    def _zhezhi_step(self, char):
+        # Build Forte before creating phantasms; use the existing blue
+        # marker to supervise the teleport chain rather than assuming S/weapon.
+        if not self.lib_count and not self.blue_seen:
+            self._lib(char)
+        if not self.followup:
+            if char.resonance_blue():
+                if not self.heavy_requested:
+                    self._hold(char, .55)
+                    self.heavy_requested = True
+                    self.blue_seen = True
+                if char.resonance_blue() and char.resonance_available():
+                    self._guard(char)
+                    char.send_resonance_key()
+                    char.sleep(.38)
+                    self._guard(char)
+                    self.blue_casts += 1
+                if self.blue_seen and self.blue_casts >= 3 and not char.resonance_blue():
+                    self.followup = True
+                    self.task.log_info(f'Tower guided: Zhezhi blue chain marker cleared; requests={self.blue_casts}')
+                return
+            if self.blue_seen and self.blue_casts >= 3:
+                self.followup = True
+            elif self.blue_seen:
+                self.task.log_info(f'Tower guided: Zhezhi blue chain disappeared before three requests; restart, requests={self.blue_casts}')
+                self.blue_seen = False
+                self.blue_casts = 0
+                self.heavy_requested = False
+                self._basic(char, .7)
+                return
+            elif char.is_forte_full() or char.judge_forte() >= 3:
+                if char.resonance_available():
+                    # A single E requests the phantasms without accidentally
+                    # repeating E through a newly available teleport stage.
+                    self._guard(char)
+                    char.send_resonance_key()
+                    char.sleep(.35)
+                    self._guard(char)
+                    self.skill_requested = True
+                    self._hold(char, .55)
+                    self.heavy_requested = True
+                    self.blue_seen = bool(char.resonance_blue())
+                return
+            else:
+                self._basic(char, .9)
+                return
+        if not self.lib_count:
+            self._lib(char)
+        # Coordinated attacks are a core part of this profile; don't silently
+        # claim an optimized Carlotta turn when Zhezhi's R was unavailable.
+        self.ready = self.followup and self.lib_count > 0
+        if not self.ready or self._con(char) != 1:
+            self._basic(char, .65)
+            self._skill(char)
+
+    def _carlotta_step(self, char):
+        if not self.forte_seen:
+            if self._forte(char, char.is_mouse_forte_full):
+                self.forte_seen = True
+                self.task.log_info('Tower guided: Carlotta full Forte marker cleared')
+            else:
+                if not self._skill(char, 1.1):
+                    self._basic(char, .75)
+                return
+        if self.lib_count < 6:
+            if not self._lib(char):
+                # If an animation is still in progress, the guard waits for
+                # HUD evidence; never count a blind R input as a shot.
+                self._basic(char, .4)
+            return
+        if not self.followup:
+            self._skill(char, 1.2)
+            self.followup = bool(char.get_forte() >= 1 and char.has_cd('resonance'))
+        self.ready = self.forte_seen and self.lib_count >= 6 and self.followup
+        if not self.ready or self._con(char) != 1:
+            self._basic(char, .65)
+
+    def perform(self, char):
+        if not guided_team_matches(self.profile, self.task.chars):
+            raise RotationIncomplete('guided rotation: team changed')
+        self._start_field(char)
+        if self.opener_pending:
+            self._carlotta_setup(char)
+            return
+        actions = {'Sanhua': self._sanhua_step, 'Lingyang': self._lingyang_step,
+                   'Mornye': self._mornye_step, 'Zhezhi': self._zhezhi_step,
+                   'Carlotta': self._carlotta_step}
+        if char.name not in actions:
+            raise RotationIncomplete('guided rotation: unexpected character')
+        best = -1
+        stalls = 0
+        previous = None
+        for step in range(self.MAX_STEPS):
+            self._guard(char)
+            con = self._con(char)
+            if self.ready and con == 1:
+                char.switch_next_char()
+                return
+            marker = (self.lib_count, self.skill_requested, self.heavy_requested,
+                      self.forte_seen, self.followup, self.blue_seen,
+                      self.lion_steps)
+            if con >= best + .02 or marker != previous:
+                best = max(best, con)
+                stalls = 0
+            else:
+                stalls += 1
+            previous = marker
+            if stalls >= self.MAX_STALLED_STEPS or time.monotonic() - self.started >= self.MAX_FIELD_SECONDS:
+                break
+            self.task.log_info(f'Tower guided: {char.name} step={step+1}, concerto={con:.0%}, '
+                               f'R={self.lib_count}, Forte={self.forte_seen}, finishing={self.followup}, ready={self.ready}')
+            actions[char.name](char)
+        raise RotationIncomplete(f'{char.name}: guided rotation stalled or time limit; no premature swap')
+
+    def prepare_handoff(self, char):
+        if self.actor is not char or not self.ready or self._con(char) != 1:
+            raise RotationIncomplete(f'{char.name}: guided finishing/Concerto gate failed')
+        if not self.echo_requested:
+            self.echo_requested = bool(char.click_echo(time_out=0))
+            self.task.log_info(f'Tower guided: {char.name} Echo input={self.echo_requested}')
+        if self._con(char) != 1:
+            raise RotationIncomplete(f'{char.name}: full Concerto lost before handoff')
+        self.task.log_info(f'Tower guided: {char.name} confirmed full Concerto; next={self.next_target(char, True).name}')

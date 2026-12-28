@@ -276,3 +276,44 @@ of the first full cycle. Verify aura/field stage, Iuno Outro on Augusta,
 actual heavy/Forte stages, timed burst and final hit, and any misses or
 knockbacks. Use live evidence to replace the remaining approximate combo
 markers with validated screen recognition.
+
+## Rotation Profile selector (guided batch 1)
+
+In Tower of Adversity (Assisted) Settings, select the exact team in
+`Rotation Profile`. `Existing settings` preserves the legacy Augusta
+toggle. `Generic Auto Combat` explicitly disables guided rotations.
+Explicit team selections reject mismatched parties before F; they require
+Use Liberation and the indicated active starting character.
+
+| Profile | Initial active | Regular handoffs |
+| --- | --- | --- |
+| Augusta / Iuno / Shorekeeper | Shorekeeper (Augusta if Augusta First Opener is enabled) | Shorekeeper -> Iuno -> Augusta |
+| Lingyang / Sanhua | Sanhua | Sanhua -> Lingyang |
+| Carlotta / Zhezhi / Mornye | Carlotta | Carlotta E setup -> Mornye -> Zhezhi -> Carlotta; one early setup switch only |
+
+The new profiles do not assume signature weapons, Sequence levels, Echo
+ownership or Energy Regen. They use bounded actions, fresh full-Concerto
+reads and kit-specific completion signals. For Lingyang the Lion window
+and finisher request are time-based; for Sanhua the detonate timing is an
+input calibration, not hit verification. For Carlotta six observed
+Liberation animation returns are required, and Zhezhi requires at least
+three teleport requests plus the blue marker clearing. Mornye initially
+uses the full airborne Forte rather than assuming S0 with a sufficiently
+ranked Concerto weapon. In all cases the character may stop safely if
+required evidence is missing; do not interpret a request as a hit or
+guaranteed buff. Shield, interruption and actual damage measurements need
+live calibration. Echo input is requested before a verified handoff,
+without claiming the specific Echo was equipped.
+
+Reference guides for calibration (Prydwen, checked 2026-12-28):
+- https://www.prydwen.gg/wuthering-waves/characters/sanhua
+- https://www.prydwen.gg/wuthering-waves/characters/lingyang
+- https://www.prydwen.gg/wuthering-waves/characters/carlotta
+- https://www.prydwen.gg/wuthering-waves/characters/zhezhi
+- https://www.prydwen.gg/wuthering-waves/characters/mornye
+
+Offline tests: `python -m unittest discover -s tests -p "TestToA*Rotation.py"`.
+Live acceptance: compare two complete uninterrupted cycles with the prior
+generic rotation and inspect the `Tower guided:` logs for any stalled
+prerequisite or incorrect HUD marker. The new profiles are experimental;
+do not claim 3-star clears or perfect Intro/Outro buff timing from unit tests.
