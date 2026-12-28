@@ -10,6 +10,8 @@ from src.task.TowerOfAdversityTask import ToAScreen, TowerOfAdversityTask
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.toa_adaptive_rotation import (MODE_SETTING, MODE_OPTIONS, GUIDED_MODE, ADAPTIVE_MODE,
                                             GENERIC_MODE, AdaptiveTeamRotation)
+from src.task.toa_character_profiles import FACTORY_DEFAULTS
+from src.task.toa_universal_rotation import UniversalTeamRotation
 from src.task.toa_results import ToAOutcome, ToAResult
 from src.task.toa_manual_defense import MANUAL_DEFENSE_SETTING, DefenseInputs
 from src.task.toa_team_rotation import OPENER_SETTING, PROFILE_SETTING, RotationIncomplete
@@ -494,11 +496,28 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.task._run_tower_combat.assert_called_once()
 
     def test_adaptive_unknown_party_stops_before_f(self):
-        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua', ('Sanhua', 'Lingyang', 'Mornye'))
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua', ('Sanhua', 'Lingyang', 'BaseChar'))
         self.task.config.update({MODE_SETTING: ADAPTIVE_MODE, ROTATION_SETTING: LEGACY_PROFILE})
         self.task._run_attempt(True)
         self.task.send_key.assert_not_called()
         self.task._run_tower_combat.assert_not_called()
+
+    def test_universal_catalog_matches_factory(self):
+        from src.char.CharFactory import char_dict
+        self.assertEqual(set(FACTORY_DEFAULTS), {v['cls'].__name__ for v in char_dict.values()})
+
+    def test_adaptive_universal_party_arms_before_f(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Verina', ('Jiyan', 'Mortefi', 'Verina'))
+        self.task.config.update({MODE_SETTING: ADAPTIVE_MODE, ROTATION_SETTING: LEGACY_PROFILE})
+        self.task._start_manual_defense = Mock()
+        def combat():
+            self.assertIsInstance(self.task._toa_team_rotation, UniversalTeamRotation)
+            self.assertEqual(self.task._toa_team_rotation.order, ('Verina', 'Mortefi', 'Jiyan'))
+            self.assertTrue(self.task.manual_defense_enabled())
+        self.task._run_tower_combat.side_effect = combat
+        self.task._run_attempt(True)
+        self.task.send_key.assert_called_once_with('f')
+        self.task._run_tower_combat.assert_called_once()
 
     def test_generic_mode_overrides_selected_team(self):
         self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua')

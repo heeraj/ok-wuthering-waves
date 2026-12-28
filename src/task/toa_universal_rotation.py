@@ -1,0 +1,259 @@
+"""Opt-in composable Tower rotation for registered two/three-character teams.
+
+Reuses native per-character combat, calibrated guided steps, active HUD gates
+and the existing switch transaction. The planner is role/affinity-aware, not
+a claim that every native rotation is optimized or fully verified.
+"""
+import time
+
+from src.task.toa_adaptive_rotation import AdaptiveTeamRotation, NativePassExpired
+from src.task.toa_character_profiles import UNIVERSAL_PROFILE, plan_party
+from src.task.toa_team_rotation import RotationIncomplete
+
+
+class UniversalTeamRotation(AdaptiveTeamRotation):
+    MAX_NATIVE_PASSES = 4
+    RECOVERY_NATIVE_PASSES = 2
+    INITIAL_FIELD_SECONDS = 38
+    TOTAL_FIELD_SECONDS = 58
+    CHECKPOINT_ATTRS = ('last_res', 'last_liberation', 'last_echo', 'last_forte_clear',
+                        'last_majesty_hud_return', 'last_heavy', 'perform_anchor')
+
+    def __init__(self, task):
+        self.plan = plan_party(task.chars)
+        if self.plan is None:
+            raise RotationIncomplete('universal rotation: unknown roster or role')
+        self._target = None
+        self._general_actor = None
+        self._field_end = 0
+        self._attempted_full_lib = False
+        self._general_passes = 0
+        self._general_last_con = 0
+        self._general_markers = {}
+        super().__init__(task, UNIVERSAL_PROFILE)
+
+    def current_order(self):
+        fresh = plan_party(self.task.chars)
+        # Identity, slot and configured roles must stay stable. The initial
+        # cycle is fixed; changing timing estimates do not reorder mid-fight.
+        return self.plan.order if fresh and fresh.signature == self.plan.signature else None
+
+    def _start_field(self, char, *, wait_intro=True):
+        self._target = None
+        return super()._start_field(char, wait_intro=wait_intro)
+
+    def _profile_for(self, char):
+        return next(p for p in self.plan.profiles if p.name == char.name)
+
+    def _pick_target(self, current):
+        """Retain planned buff flow, except for existing native NO/lockouts."""
+        if self.current_order() != self.order or current.name not in self.order:
+            return current
+        i = self.order.index(current.name)
+        names = self.order[i+1:] + self.order[:i]
+        candidates = []
+        locked = []
+        for name in names:
+            candidate = next(c for c in self.task.chars if c.name == name)
+            # Explicit native NO handles Lily's Slumberland, Phrolova's
+            # off-field duration, and other kit-specific switch locks.
+            priority = candidate.get_switch_priority(current_char=current, has_intro=True,
+                                                     target_low_con=False)
+            if priority <= 0:
+                continue
+            if candidate.healer_full_con_switch_locked():
+                locked.append(candidate)
+            else:
+                candidates.append(candidate)
+        # If only a healer with the shared cooldown is available (e.g. a duo),
+        # mirror the native engine's deadlock fallback, but never ignore NO.
+        target = next(iter(candidates or locked), current)
+        return target
+
+    def next_target(self, current, has_intro):
+        if not has_intro or self.current_order() != self.order or current is not self.actor:
+            return current
+        if self._target is not None:
+            # Freeze the selected recipient for the entire switch transaction.
+            return self._target if any(c is self._target for c in self.task.chars) else current
+        return self._pick_target(current)
+
+    def prepare_handoff(self, char):
+        self._guard(char)
+        if self.actor is not char or not self.ready or self._con(char) != 1:
+            raise RotationIncomplete('universal rotation: full Concerto/field not verified')
+        if self._protected_burst(char):
+            raise RotationIncomplete('universal rotation: protected phase still active')
+        self._target = self._pick_target(char)
+        if self._target is char:
+            self._target = None
+            raise RotationIncomplete('universal rotation: no eligible recipient')
+        planned = self.order[(self.order.index(char.name) + 1) % len(self.order)]
+        if self._target.name != planned:
+            self.task.log_info(f'Tower universal: {planned} currently locked; reroute to {self._target.name}')
+        super().prepare_handoff(char)
+        self.task.log_info(f'Tower universal: {char.name} -> {self._target.name}; '
+                           f'configured buff window {self._profile_for(char).buff_seconds:g}s '
+                           '(actual buff uptime unverified)')
+
+    def _protected_burst(self, char):
+        # Reuse all existing adaptive kit-specific guards.
+        if super()._protected_burst(char):
+            return True
+        # Additional existing character state/markers, not new visual models.
+        name = char.name
+        if name == 'Zani':
+            return bool(char.check_liber())
+        if name == 'Jinhsi':
+            return bool(char.incarnation)
+        if name == 'Camellya':
+            return bool(self.task.find_one('camellya_budding', threshold=.7))
+        if name in ('Encore', 'Xiangliyao'):
+            return bool(char.still_in_liberation())
+        if name == 'Jiyan' and self._general_actor is char:
+            # Jiyan's native Liberation routine has a roughly 12-second
+            # attack window. This is a conservative timing guard, not an
+            # observed hit or guaranteed stance.
+            return (char.last_liberation > self._general_markers.get('last_liberation', -1)
+                    and char.time_elapsed_accounting_for_freeze(char.last_liberation) < 12)
+        if name == 'Augusta':
+            return bool(char.check_majesty())
+        if name == 'Iuno':
+            return bool(self.task.find_feature('iuno_heavy', box='box_extra_action', threshold=.6))
+        if name == 'Brant':
+            return bool(char.is_forte_full() and char.resonance_available()
+                        and getattr(char, 'perform_anchor', 0) <= self._general_markers.get('perform_anchor', 0))
+        return False
+
+    def _snapshot(self, char):
+        return {name: getattr(char, name, -1) for name in self.CHECKPOINT_ATTRS}
+
+    def _native_pass(self, char, deadline):
+        """One native pass; all switch requests remain advisory."""
+        self._guard(char)
+        self.native_actor = char
+        self.native_requested = False
+        self.native_deadline = min(time.monotonic() + self.NATIVE_SECONDS, deadline)
+        self.native_running = True
+        self._general_passes += 1
+        self.task.log_info(f'Tower universal: {char.name} native pass #{self._general_passes}')
+        try:
+            char.perform()
+        except NativePassExpired:
+            self.task.log_info(f'Tower universal: {char.name} native checkpoint timeout; rechecking HUD')
+        finally:
+            self.native_running = False
+            self.task._release_adaptive_native_inputs(self)
+        self._guard(char)
+
+    def _general_handoff(self, char, *, degraded=False):
+        self._guard(char)
+        if self._con(char) != 1 or self._protected_burst(char):
+            return False
+        if self._pick_target(char) is char:
+            return False
+        self.ready = True
+        self.recovery_handoff = degraded
+        label = 'degraded full-Concerto handoff' if degraded else 'native request + full Concerto'
+        self.task.log_info(f'Tower universal: {char.name} {label}; exact combo and buffs unverified')
+        char.switch_next_char()
+        return True
+
+    def _run_general(self, char, passes, deadline, recovery=False):
+        for _ in range(passes):
+            self._guard(char)
+            con = self._con(char)
+            if time.monotonic() >= deadline:
+                break
+            protected = self._protected_burst(char)
+            # A second native pass can complete quickswap-style characters
+            # without switching away. An already observed R is never
+            # deliberately replayed by a generic injected R command.
+            fresh_r = char.last_liberation > self._general_markers['last_liberation']
+            if con == 1 and not protected and self.native_requested:
+                # Prefer to let a main DPS native routine handle a ready R
+                # once more rather than handing off an unused burst. Do not
+                # force it if R is unavailable or the routine declines it.
+                if (self._profile_for(char).role == 'MainDps' and not fresh_r
+                        and char.liberation_available() and not self._attempted_full_lib):
+                    self._attempted_full_lib = True
+                elif self._general_handoff(char):
+                    return True
+            # Sleeping Lily cannot build resources with normal attacks.
+            # Let the existing verified generic fallback handle this case.
+            if char.name == 'Lily' and char.in_slumberland():
+                if con == 1 and self._general_handoff(char, degraded=True):
+                    return True
+                return False
+            # Jinhsi's opener may request a switch after only Echo. When
+            # lacking Intro, a short native basic attack can build resources;
+            # do not invent an Intro or set a character's internal flags.
+            if (self._general_passes and con < 1 and not protected
+                    and con <= self._general_last_con + .01):
+                self._basic(char, .9)
+                self._guard(char)
+            self._general_last_con = con
+            self._native_pass(char, deadline)
+            after = self._con(char)
+            self.echo_requested |= char.last_echo > self._general_markers['last_echo']
+            self.skill_requested |= char.last_res > self._general_markers['last_res']
+            self.lib_count = int(char.last_liberation > self._general_markers['last_liberation'])
+            self.task.log_info(f'Tower universal: {char.name} concerto={con:.0%}->{after:.0%}, '
+                               f'R return={bool(self.lib_count)}, E request={self.skill_requested}, '
+                               f'native switch request={self.native_requested}')
+        self._guard(char)
+        con = self._con(char)
+        if con == 1 and not self._protected_burst(char):
+            if self.native_requested:
+                # At the limit, skip no longer: the native field is complete
+                # only in the sense that it requested a handoff.
+                return self._general_handoff(char, degraded=True)
+            if recovery:
+                return self._general_handoff(char, degraded=True)
+        return False
+
+    def perform(self, char):
+        self._general_actor = None
+        self._target = None
+        self._guard(char)
+        profile = self._profile_for(char)
+        if profile.routine != 'native':
+            self.task.log_info(f'Tower universal: {char.name} {profile.routine} character routine')
+            return super().perform(char)
+        self._start_field(char, wait_intro=False)
+        self._general_actor = char
+        self.native_actor = char
+        self.native_requested = False
+        self._general_passes = 0
+        self._attempted_full_lib = False
+        self._general_last_con = self._con(char)
+        self._general_markers = self._snapshot(char)
+        self._field_end = time.monotonic() + self.TOTAL_FIELD_SECONDS
+        self.task.log_info(f'Tower universal: {char.name} role={profile.role}; native build-agnostic routine')
+        if char.name == 'Rover' and getattr(char, 'display_name', None) not in (
+                'Rover: Spectro', 'Rover: Havoc', 'Rover: Aero', 'Rover: Electro'):
+            raise RotationIncomplete('universal rotation: Rover element not verified')
+        if not self._run_general(char, self.MAX_NATIVE_PASSES,
+                                 min(self._field_end, time.monotonic() + self.INITIAL_FIELD_SECONDS)):
+            raise RotationIncomplete(f'{char.name}: universal native continuation exhausted')
+
+    def recover(self, char):
+        if self._general_actor is not char or self.actor is not char:
+            return super().recover(char)
+        self._guard(char)
+        if char.name == 'Rover' and getattr(char, 'display_name', None) not in (
+                'Rover: Spectro', 'Rover: Havoc', 'Rover: Aero', 'Rover: Electro'):
+            return False
+        if self.task.config.get('Auto Target', True):
+            self.task.target_enemy(time_out=1)
+            self._guard(char)
+        return self._run_general(char, self.RECOVERY_NATIVE_PASSES, self._field_end, recovery=True)
+
+    def protected_for_fallback(self, char):
+        self._guard(char)
+        # Never degrade an unidentified Rover into an arbitrary routine, or
+        # switch away from a recognized active finisher/burst.
+        if char.name == 'Rover' and getattr(char, 'display_name', None) not in (
+                'Rover: Spectro', 'Rover: Havoc', 'Rover: Aero', 'Rover: Electro'):
+            return True
+        return super().protected_for_fallback(char)

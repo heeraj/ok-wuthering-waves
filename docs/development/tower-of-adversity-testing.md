@@ -451,7 +451,7 @@ Actual Windows and in-game behavior still require live verification.
 In **Tower of Adversity (Assisted) → Settings**, choose **Combat Mode**:
 - Generic Auto Combat overrides the profile and runs the existing native engine.
 - Guided Team Rotation preserves the previous Rotation Profile behavior (default).
-- Adaptive Team Rotation uses a matching named profile or auto-matches the detected roster when Rotation Profile is Existing settings or Generic Auto Combat. Unrecognized/nonmatching parties stop before challenge start. Existing opener requirements still apply.
+- Adaptive Team Rotation uses a matching named profile or auto-matches the detected roster when Rotation Profile is Existing settings or Generic Auto Combat. Dedicated profiles take priority. Other recognized 2/3-character parties use the universal planner below; unknown or explicitly mismatched parties stop before challenge start. Existing dedicated opener requirements still apply.
 
 Adaptive initially uses native character handlers for Sanhua, Zhezhi, Carlotta,
 Cartethyia, Aero Rover, support Chisa and Yangyang: Xuanling. Native swap requests
@@ -490,3 +490,64 @@ Suggested live acceptance checks on the Standard 1920x1080 client:
 
 Offline tests: `python -m unittest discover -s tests -p "TestToA*Rotation.py"`.
 Live timing, buff uptime, action hits, and three-star performance remain unverified.
+
+
+## Adaptive universal character rotation (experimental)
+
+Select **Combat Mode = Adaptive Team Rotation**, **Rotation Profile = Existing
+settings**. Select the characters yourself. Existing dedicated team profiles
+still take precedence; Generic/Guided modes are unchanged.
+
+The planner covers all 59 character classes registered by this revision's
+CharFactory, including distinct two-character parties. It uses configured roles,
+known next-character damage affinities, and team-wide support priority. It does
+not automatically select weapons, read Sequences/ER, calculate DPS, or model every
+character-specific buff. The fallback for lesser-known kits is the existing
+native handler, not a newly verified optimal rotation. Examples of generated
+cycles (not recommendations to acquire characters):
+
+| Example | Planned handoffs |
+| --- | --- |
+| Jiyan / Mortefi / Verina | Verina → Mortefi → Jiyan |
+| Encore / Sanhua / Shorekeeper | Shorekeeper → Sanhua → Encore |
+| Jinhsi / Zhezhi / Verina | Verina → Zhezhi → Jinhsi |
+| Zani / Phoebe / Shorekeeper | Shorekeeper → Phoebe → Zani |
+| Camellya / Roccia / Shorekeeper | Shorekeeper → Roccia → Camellya |
+| Xiangli Yao / Yinlin / Verina | Verina → Yinlin → Xiangli Yao |
+| Cartethyia / Ciaccona / Shorekeeper | Shorekeeper → Ciaccona → Cartethyia |
+| Phrolova / Cantarella / Verina | Verina → Cantarella → Phrolova |
+
+Affinity references: Prydwen's character skill/build/team guides (e.g.
+https://www.prydwen.gg/wuthering-waves/characters/mortefi,
+https://www.prydwen.gg/wuthering-waves/characters/sanhua,
+https://www.prydwen.gg/wuthering-waves/characters/zhezhi,
+https://www.prydwen.gg/wuthering-waves/characters/yinlin,
+https://www.prydwen.gg/wuthering-waves/characters/iuno,
+https://www.prydwen.gg/wuthering-waves/characters/roccia,
+https://www.prydwen.gg/wuthering-waves/characters/cantarella).
+These affinities are only a small set of directional hints, not imported
+rotation scripts or complete team optimization.
+
+The planner reuses known guided and hybrid routines for calibrated actors.
+Other actors continue their own native combat passes (up to four initial passes
+and two recovery passes; 38s initial, 58s total cooperative field budgets).
+When the native routine asks to switch, Adaptive verifies the active party,
+full Concerto on fresh frames, and known burst/finisher protection. If the
+planned recipient is explicitly blocked by the existing native priority or the
+healer lockout, it checks alternatives and logs the deviation. Native requests
+are not proof of successful attacks or buffs; free Intro is conservatively not
+assumed in universal mode. Build differences are handled through live resource
+checks and short basic top-up when stalled, not fixed weapon ownership.
+If a protected phase or roster/HUD uncertainty persists, the existing recovery
+and safety policy applies rather than forcing a blind rotation. No new
+automatic defensive inputs; existing native kit mechanics and cancels remain.
+
+Live test one new duo and one new trio in low floors first. Look for
+`Tower universal enabled:`, `native pass #`, Concerto progress, and
+`confirmed ... Intro handoff`. Verify actual buffs, finishers, sustained
+combat after two loops, and manual dodge/parry behavior in game. Lower floors
+do not prove three-star Hazard Tower performance. Send the log from any stall,
+with roster/build and stage. Offline tests exercise all 1,711 distinct pairs,
+representative triples and slot permutations, invalid parties, full-ring
+handoff gates, native timeouts and protected phases; the Windows integration
+suite also checks catalog completeness and pre-start selection.

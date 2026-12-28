@@ -6,6 +6,7 @@ HUD returns and input milestones are not proof of hits or buff application.
 import time
 
 from src.task.toa_team_rotation import RotationIncomplete, matching_team
+from src.task.toa_character_profiles import UNIVERSAL_PROFILE, plan_party
 from src.task.toa_guided_rotation import (
     GuidedTeamRotation, GUIDED_ORDERS, AUGUSTA_PROFILE, GENERIC_PROFILE,
     LEGACY_PROFILE, ROTATION_SETTING, guided_order, selected_profile,
@@ -30,7 +31,9 @@ def resolve_profile(config, legacy_setting, chars):
     matches = ([AUGUSTA_PROFILE] if matching_team(chars) else []) + [
         profile for profile in GUIDED_ORDERS if guided_order(profile, chars)]
     if requested in (LEGACY_PROFILE, GENERIC_PROFILE):
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) == 1:
+            return matches[0]
+        return UNIVERSAL_PROFILE if not matches and plan_party(chars) else None
     return requested if requested in matches else None
 
 

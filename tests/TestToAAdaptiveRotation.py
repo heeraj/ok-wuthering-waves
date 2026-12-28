@@ -7,6 +7,7 @@ from src.task.toa_adaptive_rotation import (
     ADAPTIVE_MODE, GENERIC_MODE, GUIDED_MODE, MODE_SETTING, AdaptiveTeamRotation,
     NativePassExpired, resolve_profile,
 )
+from src.task.toa_character_profiles import FACTORY_DEFAULTS, UNIVERSAL_PROFILE
 from src.task.toa_team_rotation import PROFILE_SETTING, RotationIncomplete
 from src.task.toa_guided_rotation import (
     AUGUSTA_PROFILE, CARLOTTA_PROFILE, CARLOTTA_CORE_PROFILE, CARTETHYIA_PROFILE,
@@ -20,6 +21,7 @@ def party(*names):
     for i, name in enumerate(names):
         c = Mock()
         c.name, c.index, c.has_intro = name, i, True
+        c.char_type, _, c.buff_time = FACTORY_DEFAULTS.get(name, ('MainDps', None, 14))
         c.display_name = 'Rover: Aero' if name == 'Rover' else name
         c.last_res = c.last_liberation = c.last_echo = -1
         c.last_blue_chain_return = c.last_forte_clear = c.last_final_liberation = c.last_forte_finish = -1
@@ -67,7 +69,8 @@ class TestToAAdaptiveRotation(unittest.TestCase):
             (('Carlotta', 'ShoreKeeper', 'Zhezhi'), CARLOTTA_CORE_PROFILE),
             (('Verina', 'Rover', 'Cartethyia'), CARTETHYIA_PROFILE),
             (('Chisa', 'YangYangSp'), XUANLING_PROFILE),
-            (('Sanhua', 'Lingyang', 'Mornye'), None),
+            (('Sanhua', 'Lingyang', 'Mornye'), UNIVERSAL_PROFILE),
+            (('Unknown', 'Lingyang'), None),
         ]:
             self.assertEqual(resolve_profile({MODE_SETTING: ADAPTIVE_MODE}, PROFILE_SETTING, party(*names)), expected)
         self.assertIsNone(resolve_profile({MODE_SETTING: ADAPTIVE_MODE, ROTATION_SETTING: CARLOTTA_PROFILE},

@@ -88,11 +88,11 @@ class GuidedTeamRotation:
     RECOVERY_STEPS = 12
 
     def __init__(self, task, profile):
-        order = guided_order(profile, task.chars)
-        if not order:
-            raise RotationIncomplete('selected rotation does not match detected party')
         self.task = task
         self.profile = profile
+        order = self.current_order()
+        if not order:
+            raise RotationIncomplete('selected rotation does not match detected party')
         self.order = order
         self.opener_pending = profile == CARLOTTA_PROFILE
         # This flag is for the legacy Augusta opener only. A distinct flag
@@ -102,8 +102,11 @@ class GuidedTeamRotation:
         self.actor = None
         self.sk_liberation_at = None
 
+    def current_order(self):
+        return guided_order(self.profile, self.task.chars)
+
     def next_target(self, current, has_intro):
-        if guided_order(self.profile, self.task.chars) != self.order:
+        if self.current_order() != self.order:
             return current
         if self.setup_in_progress and current.name == 'Carlotta':
             name = 'Mornye'
@@ -114,7 +117,7 @@ class GuidedTeamRotation:
         return next(c for c in self.task.chars if c.name == name)
 
     def _guard(self, char):
-        if guided_order(self.profile, self.task.chars) != self.order:
+        if self.current_order() != self.order:
             raise RotationIncomplete('guided rotation: team changed')
         if not self.task._rotation_ready(guided_wait=True):
             raise RotationIncomplete('guided rotation: challenge HUD unavailable')
@@ -802,7 +805,7 @@ class GuidedTeamRotation:
         return False
 
     def perform(self, char):
-        if guided_order(self.profile, self.task.chars) != self.order:
+        if self.current_order() != self.order:
             raise RotationIncomplete('guided rotation: team changed')
         self._start_field(char)
         if self.opener_pending:

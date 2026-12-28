@@ -17,6 +17,8 @@ from src.task.toa_guided_rotation import (ROTATION_SETTING, PROFILE_OPTIONS, LEG
                                           GuidedTeamRotation, guided_team_matches, guided_order, guided_opener)
 from src.task.toa_adaptive_rotation import (MODE_SETTING, MODE_OPTIONS, GUIDED_MODE, ADAPTIVE_MODE,
                                             AdaptiveTeamRotation, resolve_profile)
+from src.task.toa_character_profiles import UNIVERSAL_PROFILE, plan_party
+from src.task.toa_universal_rotation import UniversalTeamRotation
 from src.task.toa_results import (CONFIRM_SCORE_TEXT, CONFIRM_TEXT, FAILURE_TEXT, OVERWRITE_TEXT,
                                   RECHALLENGE_TEXT, RETURN_TEXT, SAME_TEAM_TEXT, SUCCESS_TEXT,
                                   TIMEOUT_TEXT, ToAOutcome, ToAResult, decide_retry, normalize,
@@ -122,7 +124,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Retry Failed Challenges': 'Retry defeats and challenge timeouts within the retry limit.',
             'Stop When Target Stars Are Achieved': 'Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit.',
             'Retry Successful Clears Below Target Stars': 'Retry a successful clear below the target; otherwise stop and report it.',
-            MODE_SETTING: 'Generic uses native Auto Combat; Guided preserves the selected profile; Adaptive combines native handlers with guarded team handoffs. Adaptive auto-matches the roster when profile is Existing settings or Generic Auto Combat.',
+            MODE_SETTING: 'Generic uses native Auto Combat; Guided preserves the selected profile; Adaptive combines native handlers with guarded team handoffs. Adaptive auto-matches dedicated teams first, then composes a universal cycle for registered teams when profile is Existing settings or Generic Auto Combat.',
             ROTATION_SETTING: 'Choose a matching party rotation. Two-character cores accept Baizhi, Verina or Shorekeeper. Existing settings preserves the old Augusta toggle.',
             MANUAL_DEFENSE_SETTING: 'Optional manual dodge/parry assistance (always enabled in Adaptive): disable Shorekeeper automatic dodge recovery in Tower; count foreground-game manual dodge and left-click attack/parry inputs on Windows PostMessage only. Inputs do not prove successful dodges or parries. Existing character movement/cancels remain unchanged.',
             RECOVERY_SETTING: 'Resume a stalled guided combo using observed progress; if recovery cannot finish, continue with generic Auto Combat only while the same party and active challenge are verified. Degraded rotations are logged.',
@@ -472,7 +474,9 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         if self._party_signature() != signature:
             return None
         if isinstance(profile, GuidedTeamRotation):
-            if guided_order(profile.profile, self.chars) != profile.order:
+            order = (profile.current_order() if isinstance(profile, UniversalTeamRotation)
+                     else guided_order(profile.profile, self.chars))
+            if order != profile.order:
                 return None
         elif isinstance(profile, AugustaTeamRotation) and not matching_team(self.chars):
             return None
@@ -849,6 +853,9 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         One party-slot key only. Re-detect the roster and confirm the arena
         before allowing F; no generic combat switch or attack here.
         """
+        before_plan = plan_party(self.chars) if choice == UNIVERSAL_PROFILE else None
+        if choice == UNIVERSAL_PROFILE and (before_plan is None or before_plan.order != order):
+            return False
         current = self.get_current_char()
         target = next((char for char in self.chars if char.name == opener_name), None)
         if target is None or current is None:
@@ -868,7 +875,14 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
 
         if not self.wait_until(observe, time_out=3, raise_if_not_found=False):
             return False
-        if not self.load_chars() or guided_order(choice, self.chars) != order:
+        if not self.load_chars():
+            return False
+        if choice == UNIVERSAL_PROFILE:
+            after_plan = plan_party(self.chars)
+            if (after_plan is None or after_plan.signature != before_plan.signature
+                    or after_plan.order != order):
+                return False
+        elif guided_order(choice, self.chars) != order:
             return False
         active = self.get_current_char()
         if active is None or active.name != opener_name or active.index != target.index:
@@ -890,20 +904,26 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 return ToAResult()
             adaptive = self.config.get(MODE_SETTING, GUIDED_MODE) == ADAPTIVE_MODE
             choice = resolve_profile(self.config, PROFILE_SETTING, self.chars)
-            if choice not in PROFILE_OPTIONS:
+            universal = adaptive and choice == UNIVERSAL_PROFILE
+            if choice not in PROFILE_OPTIONS and not universal:
                 self.log_info('Tower rotation mode/profile does not match the detected party; stopped before starting.', notify=True)
                 return ToAResult()
             preview = choice == AUGUSTA_PROFILE
-            guided = choice in GUIDED_ORDERS
+            guided = choice in GUIDED_ORDERS or universal
             augusta_first = preview and bool(self.config.get(OPENER_SETTING, False))
-            planned_order = guided_order(choice, self.chars) if guided else None
-            opener_name = guided_opener(choice, self.chars) if guided else ('Augusta' if augusta_first else 'ShoreKeeper')
+            initial_plan = plan_party(self.chars) if universal else None
+            planned_order = (initial_plan.order if initial_plan else
+                             guided_order(choice, self.chars) if guided else None)
+            opener_name = (initial_plan.opener if initial_plan else
+                           guided_opener(choice, self.chars) if guided else
+                           ('Augusta' if augusta_first else 'ShoreKeeper'))
             if guided:
                 if not planned_order or not self.use_liberation:
                     self.log_info(f'Tower rotation requires {choice} and Use Liberation; stopped before starting.', notify=True)
                     return ToAResult()
                 if self.get_current_char().name != opener_name:
-                    if choice not in OPTIONAL_SUPPORT_CORES or not self._select_guided_opener(planned_order, opener_name, choice):
+                    if ((choice not in OPTIONAL_SUPPORT_CORES and not universal)
+                            or not self._select_guided_opener(planned_order, opener_name, choice)):
                         self.log_info(f'Tower guided: select {opener_name} as active before starting.', notify=True)
                         return ToAResult()
             if preview:
@@ -926,6 +946,14 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 if (not in_team or index != self.get_current_char().index
                         or (guided and count != len(planned_order))):
                     self.log_info('Tower opener: active character changed during preparation; stopped.', notify=True)
+                    return ToAResult()
+
+            if universal:
+                current_plan = plan_party(self.chars)
+                if (current_plan is None or current_plan.signature != initial_plan.signature
+                        or current_plan.order != planned_order
+                        or self.get_current_char().name != opener_name):
+                    self.log_info('Tower universal: detected party or opener changed before F; stopped.', notify=True)
                     return ToAResult()
 
             if auto_start:
@@ -955,6 +983,18 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                     self.log_info("Tower adaptive: using the established Augusta native/guided hybrid.")
                 prefix = 'Augusta (one-time skill setup) -> ' if augusta_first else ''
                 self.log_info(f'Tower rotation preview enabled: {prefix}Shorekeeper -> Iuno -> Augusta.', notify=True)
+            elif universal:
+                fresh_plan = plan_party(self.chars)
+                if (fresh_plan is None or fresh_plan.signature != initial_plan.signature
+                        or fresh_plan.order != planned_order or self.get_current_char().name != opener_name):
+                    self.log_info('Tower universal: party or opener changed after challenge start; stopped.', notify=True)
+                    return ToAResult()
+                self._toa_team_rotation = UniversalTeamRotation(self)
+                self.log_info(f'Tower universal enabled: {" -> ".join(planned_order)}; '
+                              'role/affinity plan, exact rotations and buffs unverified.', notify=True)
+                for p in fresh_plan.profiles:
+                    self.log_info(f'Tower universal profile: {p.name} role={p.role} '
+                                  f'routine={p.routine} configured_buff_window={p.buff_seconds:g}s')
             elif guided:
                 if guided_order(choice, self.chars) != planned_order or self.get_current_char().name != opener_name:
                     self.log_info('Tower guided: party or opener changed after challenge start; stopped.', notify=True)
