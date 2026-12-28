@@ -47,6 +47,55 @@ class TestToATeamRotation(unittest.TestCase):
             self.assertIs(self.profile.next_target(self.chars[i], True), self.chars[j])
             self.assertIs(self.profile.next_target(self.chars[i], False), self.chars[i])
 
+    def test_augusta_first_opener_skills_and_switches_once(self):
+        self.profile = AugustaTeamRotation(self.task, augusta_first=True)
+        char = self.select(0)
+        char.resonance_available.return_value = True
+        self.task.get_current_con.return_value = .24
+        def switch(current):
+            self.assertTrue(self.profile.opener_in_progress)
+            self.assertIs(self.profile.next_target(current, False), self.chars[2])
+            self.assertIs(self.profile.next_target(current, True), self.chars[2])
+        self.task.switch_next_char.side_effect = switch
+        self.profile.perform(char)
+        char.click_resonance.assert_called_once_with(time_out=0.8, send_click=False)
+        self.task.switch_next_char.assert_called_once_with(char)
+        char.perform.assert_not_called()
+        self.assertFalse(self.profile.opener_pending)
+        self.assertFalse(self.profile.opener_in_progress)
+        self.assertIs(self.profile.next_target(char, False), char)
+        self.assertIs(self.profile.next_target(self.chars[2], True), self.chars[1])
+        self.assertIs(self.profile.next_target(self.chars[1], True), char)
+        self.profile.perform(char)
+        char.perform.assert_called_once_with()
+
+    def test_augusta_first_opener_unavailable_skill_does_not_spam(self):
+        self.profile = AugustaTeamRotation(self.task, augusta_first=True)
+        char = self.select(0)
+        char.resonance_available.return_value = False
+        self.task.get_current_con.return_value = 0
+        self.profile.perform(char)
+        char.click_resonance.assert_not_called()
+        self.task.switch_next_char.assert_called_once_with(char)
+
+    def test_augusta_first_opener_wrong_character_stops_without_actions(self):
+        self.profile = AugustaTeamRotation(self.task, augusta_first=True)
+        char = self.select(1)
+        with self.assertRaises(RotationIncomplete):
+            self.profile.perform(char)
+        char.click_resonance.assert_not_called()
+        self.task.switch_next_char.assert_not_called()
+
+    def test_augusta_first_opener_failed_guard_does_not_switch(self):
+        self.profile = AugustaTeamRotation(self.task, augusta_first=True)
+        char = self.select(0)
+        char.resonance_available.return_value = True
+        self.task._rotation_ready.side_effect = [True, False]
+        with self.assertRaises(RotationIncomplete):
+            self.profile.perform(char)
+        self.task.switch_next_char.assert_not_called()
+        self.assertFalse(self.profile.opener_in_progress)
+
     def test_full_concerto_ready_without_recovery(self):
         char = self.completed(1)
         self.profile.prepare_handoff(char)

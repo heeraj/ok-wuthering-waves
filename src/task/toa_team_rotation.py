@@ -7,6 +7,7 @@ verified frame-perfect implementation of the three-Forte/semi-DPS combos.
 import time
 
 PROFILE_SETTING = 'Augusta Team Rotation Preview'
+OPENER_SETTING = 'Augusta First Opener'
 ORDER = ('ShoreKeeper', 'Iuno', 'Augusta')
 
 
@@ -36,8 +37,10 @@ class AugustaTeamRotation:
     AUGUSTA_MAX_STALLED_STEPS = 10
     AUGUSTA_MAX_FIELD_SECONDS = 42
 
-    def __init__(self, task):
+    def __init__(self, task, augusta_first=False):
         self.task = task
+        self.opener_pending = bool(augusta_first)
+        self.opener_in_progress = False
         self.field_started = 0
         self.field_started_monotonic = time.monotonic()
         self.actor = None
@@ -51,7 +54,11 @@ class AugustaTeamRotation:
         self.sk_liberation_at = None
 
     def next_target(self, current, has_intro):
-        if not has_intro or not matching_team(self.task.chars):
+        if not matching_team(self.task.chars):
+            return current
+        if self.opener_in_progress and current.name == 'Augusta':
+            return next(char for char in self.task.chars if char.name == 'ShoreKeeper')
+        if not has_intro:
             return current
         name = ORDER[(ORDER.index(current.name) + 1) % len(ORDER)]
         return next(char for char in self.task.chars if char.name == name)
@@ -84,8 +91,30 @@ class AugustaTeamRotation:
         if char.name == 'Augusta' and getattr(char, 'last_majesty_hud_return', -1) >= self.field_started:
             self.augusta_burst_seen = True
 
+    def _perform_opener(self, char):
+        # One short skill setup before the regular support cycle. This is
+        # intentionally not a full DPS turn, nor a guaranteed Outro.
+        if char.name != 'Augusta' or not matching_team(self.task.chars):
+            raise RotationIncomplete('Augusta-first opener requires Augusta active and the preview team')
+        self.opener_in_progress = True
+        try:
+            if char.resonance_available():
+                char.click_resonance(time_out=0.8, send_click=False)
+                self.task.log_info('Tower Augusta opener: skill requested (passive and hit not verified)')
+            else:
+                self.task.log_info('Tower Augusta opener: skill unavailable; entering support setup')
+            con = self._observe_con(char)
+            self.task.log_info(f'Tower Augusta opener: switching to Shorekeeper, Concerto={con:.0%}')
+            self.task.switch_next_char(char)
+            self.opener_pending = False
+        finally:
+            self.opener_in_progress = False
+
     def perform(self, char):
         self._guard(char)
+        if self.opener_pending:
+            self._perform_opener(char)
+            return
         self.actor = char
         self.field_started = time.time()
         self.field_started_monotonic = time.monotonic()

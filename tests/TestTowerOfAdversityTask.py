@@ -9,7 +9,7 @@ from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.TowerOfAdversityTask import ToAScreen, TowerOfAdversityTask
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.toa_results import ToAOutcome, ToAResult
-from src.task.toa_team_rotation import PROFILE_SETTING, RotationIncomplete
+from src.task.toa_team_rotation import OPENER_SETTING, PROFILE_SETTING, RotationIncomplete
 
 
 class TestTowerOfAdversityTask(unittest.TestCase):
@@ -31,6 +31,7 @@ class TestTowerOfAdversityTask(unittest.TestCase):
             'Stop When Target Stars Are Achieved': True,
             'Retry Successful Clears Below Target Stars': False,
             PROFILE_SETTING: False,
+            OPENER_SETTING: False,
         }
         for key, value in expected.items():
             with self.subTest(key=key):
@@ -315,6 +316,46 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.task.reset_combat_state.assert_called_once_with('Tower assisted attempt ended')
         self.assertIn('result unverified', self.task.log_info.call_args.args[0])
 
+    def _mock_preview_opening(self, opener_index=0, augusta_first=True):
+        self.mock_run()
+        self.task.config[PROFILE_SETTING] = True
+        self.task.config[OPENER_SETTING] = augusta_first
+        self.task.chars = [SimpleNamespace(name=name, index=i) for i, name in
+                           enumerate(('Augusta', 'Iuno', 'ShoreKeeper'))]
+        self.task.get_current_char.return_value = self.task.chars[opener_index]
+        self.task.in_team = Mock(return_value=(True, opener_index, 3))
+        self.task.sleep = Mock()
+
+    def test_augusta_first_waits_and_arms_one_time_opener(self):
+        self._mock_preview_opening()
+        def combat():
+            self.assertTrue(self.task._toa_team_rotation.opener_pending)
+            self.assertFalse(self.task._toa_team_rotation.opener_in_progress)
+        self.task._run_tower_combat.side_effect = combat
+        self.task._run_attempt(True)
+        self.task.sleep.assert_called_once_with(self.task.AUGUSTA_OPENER_IDLE_SECONDS)
+        self.task.send_key.assert_called_once_with('f')
+        self.task._run_tower_combat.assert_called_once()
+
+    def test_augusta_first_wrong_or_changed_character_never_starts(self):
+        for index, active in [(2, 2), (0, 2)]:
+            with self.subTest(index=index, active=active):
+                self._mock_preview_opening(index)
+                self.task.in_team.return_value = True, active, 3
+                self.task._run_attempt(True)
+                self.task.send_key.assert_not_called()
+                self.task._run_tower_combat.assert_not_called()
+
+    def test_shorekeeper_default_opener_unchanged(self):
+        self._mock_preview_opening(2, augusta_first=False)
+        def combat():
+            self.assertFalse(self.task._toa_team_rotation.opener_pending)
+        self.task._run_tower_combat.side_effect = combat
+        self.task._run_attempt(True)
+        self.task.sleep.assert_not_called()
+        self.task.send_key.assert_called_once_with('f')
+        self.task._run_tower_combat.assert_called_once()
+
     def test_manual_start_waits_without_pressing_f(self):
         self.mock_run()
         self.task.config['Automatically Start Challenge'] = False
@@ -585,6 +626,29 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         with patch.object(BaseCombatTask, 'switch_next_char') as switch:
             self.task.switch_next_char(char, free_intro=True)
             switch.assert_called_once_with(char, None, False, False)
+
+    def test_augusta_opener_uses_shared_switch_without_free_intro(self):
+        self._mock_preview_opening()
+        profile = Mock(opener_in_progress=True, opener_pending=True)
+        self.task._toa_team_rotation = profile
+        char, target = self.task.chars[0], self.task.chars[2]
+        target.has_intro = False
+        profile.next_target.return_value = target
+        self.task.get_current_char.return_value = target
+        with patch.object(BaseCombatTask, 'switch_next_char') as switch:
+            self.task.switch_next_char(char, free_intro=True)
+            switch.assert_called_once_with(char, None, False, False)
+        profile.prepare_handoff.assert_not_called()
+
+    def test_augusta_opener_does_not_accept_failed_switch(self):
+        self._mock_preview_opening()
+        profile = Mock(opener_in_progress=True, opener_pending=True)
+        self.task._toa_team_rotation = profile
+        char, target = self.task.chars[0], self.task.chars[2]
+        profile.next_target.return_value = target
+        with patch.object(BaseCombatTask, 'switch_next_char'):
+            with self.assertRaisesRegex(RotationIncomplete, 'switch not confirmed'):
+                self.task.switch_next_char(char)
 
     def test_preview_shorekeeper_transition_waits_for_hud_past_old_deadline(self):
         self.mock_active_combat(remaining=234.2)
