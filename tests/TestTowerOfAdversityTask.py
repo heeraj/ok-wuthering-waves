@@ -8,6 +8,8 @@ from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInComb
 from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.TowerOfAdversityTask import ToAScreen, TowerOfAdversityTask
 from src.task.WWOneTimeTask import WWOneTimeTask
+from src.task.toa_adaptive_rotation import (MODE_SETTING, MODE_OPTIONS, GUIDED_MODE, ADAPTIVE_MODE,
+                                            GENERIC_MODE, AdaptiveTeamRotation)
 from src.task.toa_results import ToAOutcome, ToAResult
 from src.task.toa_manual_defense import MANUAL_DEFENSE_SETTING, DefenseInputs
 from src.task.toa_team_rotation import OPENER_SETTING, PROFILE_SETTING, RotationIncomplete
@@ -38,6 +40,7 @@ class TestTowerOfAdversityTask(unittest.TestCase):
             PROFILE_SETTING: False,
             OPENER_SETTING: False,
             ROTATION_SETTING: LEGACY_PROFILE,
+            MODE_SETTING: GUIDED_MODE,
             RECOVERY_SETTING: True,
             MANUAL_DEFENSE_SETTING: False,
         }
@@ -473,6 +476,49 @@ class TestTowerOfAdversityTask(unittest.TestCase):
                 self.task._run_attempt(True)
                 self.task.send_key.assert_called_once_with('f')
                 self.task._run_tower_combat.assert_called_once()
+
+    def test_adaptive_mode_dropdown_and_automatic_party_match(self):
+        for mode in MODE_OPTIONS:
+            self.assertIsNone(self.task.validate_config(MODE_SETTING, mode))
+        self.assertTrue(self.task.validate_config(MODE_SETTING, 'invalid'))
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua')
+        self.task.config.update({MODE_SETTING: ADAPTIVE_MODE, ROTATION_SETTING: LEGACY_PROFILE})
+        self.task._start_manual_defense = Mock()
+        def combat():
+            self.assertIsInstance(self.task._toa_team_rotation, AdaptiveTeamRotation)
+            self.assertEqual(self.task._toa_team_rotation.order, ('Sanhua', 'Lingyang'))
+            self.assertTrue(self.task.manual_defense_enabled())
+        self.task._run_tower_combat.side_effect = combat
+        self.task._run_attempt(True)
+        self.task.send_key.assert_called_once_with('f')
+        self.task._run_tower_combat.assert_called_once()
+
+    def test_adaptive_unknown_party_stops_before_f(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua', ('Sanhua', 'Lingyang', 'Mornye'))
+        self.task.config.update({MODE_SETTING: ADAPTIVE_MODE, ROTATION_SETTING: LEGACY_PROFILE})
+        self.task._run_attempt(True)
+        self.task.send_key.assert_not_called()
+        self.task._run_tower_combat.assert_not_called()
+
+    def test_generic_mode_overrides_selected_team(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua')
+        self.task.config[MODE_SETTING] = GENERIC_MODE
+        self.task._run_tower_combat.side_effect = lambda: self.assertIsNone(self.task._toa_team_rotation)
+        self.task._run_attempt(True)
+        self.task._run_tower_combat.assert_called_once()
+
+    def test_adaptive_native_switch_never_calls_shared_switch(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Sanhua')
+        profile = AdaptiveTeamRotation(self.task, LINGYANG_PROFILE)
+        profile.actor = self.task.get_current_char()
+        profile.native_running = True
+        self.task._toa_team_rotation = profile
+        callback = Mock()
+        with patch.object(BaseCombatTask, 'switch_next_char') as switch:
+            self.task.switch_next_char(profile.actor, callback, free_intro=True, target_low_con=True)
+            switch.assert_not_called()
+        callback.assert_not_called()
+        self.assertTrue(profile.native_requested)
 
     def test_optional_support_is_the_starter_and_detected_cycle(self):
         for support in ('Baizhi', 'Verina', 'ShoreKeeper'):

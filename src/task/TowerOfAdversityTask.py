@@ -14,7 +14,9 @@ from src.task.toa_team_rotation import (AugustaTeamRotation, OPENER_SETTING, PRO
 from src.task.toa_guided_rotation import (ROTATION_SETTING, PROFILE_OPTIONS, LEGACY_PROFILE, GENERIC_PROFILE,
                                           AUGUSTA_PROFILE, LINGYANG_PROFILE, GUIDED_ORDERS, OPTIONAL_SUPPORT_CORES,
                                           RECOVERY_SETTING, CARTETHYIA_PROFILE,
-                                          GuidedTeamRotation, guided_team_matches, guided_order, guided_opener, selected_profile)
+                                          GuidedTeamRotation, guided_team_matches, guided_order, guided_opener)
+from src.task.toa_adaptive_rotation import (MODE_SETTING, MODE_OPTIONS, GUIDED_MODE, ADAPTIVE_MODE,
+                                            AdaptiveTeamRotation, resolve_profile)
 from src.task.toa_results import (CONFIRM_SCORE_TEXT, CONFIRM_TEXT, FAILURE_TEXT, OVERWRITE_TEXT,
                                   RECHALLENGE_TEXT, RETURN_TEXT, SAME_TEAM_TEXT, SUCCESS_TEXT,
                                   TIMEOUT_TEXT, ToAOutcome, ToAResult, decide_retry, normalize,
@@ -105,9 +107,11 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             PROFILE_SETTING: False,
             OPENER_SETTING: False,
             ROTATION_SETTING: LEGACY_PROFILE,
+            MODE_SETTING: GUIDED_MODE,
             RECOVERY_SETTING: True,
             MANUAL_DEFENSE_SETTING: False,
         })
+        self.config_type[MODE_SETTING] = {'type': 'drop_down', 'options': list(MODE_OPTIONS)}
         self.config_type[ROTATION_SETTING] = {'type': 'drop_down', 'options': list(PROFILE_OPTIONS)}
         self.config_description.update({
             'Target Stars': 'Desired stars (0 means any clear; 1 to 3 for a specific target).',
@@ -118,15 +122,19 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Retry Failed Challenges': 'Retry defeats and challenge timeouts within the retry limit.',
             'Stop When Target Stars Are Achieved': 'Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit.',
             'Retry Successful Clears Below Target Stars': 'Retry a successful clear below the target; otherwise stop and report it.',
+            MODE_SETTING: 'Generic uses native Auto Combat; Guided preserves the selected profile; Adaptive combines native handlers with guarded team handoffs. Adaptive auto-matches the roster when profile is Existing settings or Generic Auto Combat.',
             ROTATION_SETTING: 'Choose a matching party rotation. Two-character cores accept Baizhi, Verina or Shorekeeper. Existing settings preserves the old Augusta toggle.',
-            MANUAL_DEFENSE_SETTING: 'Optional manual dodge/parry assistance: disable Shorekeeper automatic dodge recovery in Tower; count foreground-game manual dodge and left-click attack/parry inputs on Windows PostMessage only. Inputs do not prove successful dodges or parries. Existing character movement/cancels remain unchanged.',
+            MANUAL_DEFENSE_SETTING: 'Optional manual dodge/parry assistance (always enabled in Adaptive): disable Shorekeeper automatic dodge recovery in Tower; count foreground-game manual dodge and left-click attack/parry inputs on Windows PostMessage only. Inputs do not prove successful dodges or parries. Existing character movement/cancels remain unchanged.',
             RECOVERY_SETTING: 'Resume a stalled guided combo using observed progress; if recovery cannot finish, continue with generic Auto Combat only while the same party and active challenge are verified. Degraded rotations are logged.',
             PROFILE_SETTING: 'Experimental full-Concerto handoff for Augusta / Iuno (Stonard) / Shorekeeper (Variation). Start with Shorekeeper unless Augusta First Opener is enabled. Stops if required HUD evidence is missing.',
             OPENER_SETTING: 'Optional Augusta-first skill setup for the team preview only. Select Augusta in the arena; waits before F, then uses one skill and switches to Shorekeeper. Passive not verified.',
         })
 
     def validate_config(self, key, value):
-        if key == ROTATION_SETTING:
+        if key == MODE_SETTING:
+            if value not in MODE_OPTIONS:
+                return self.tr('Select a valid Tower combat mode.')
+        elif key == ROTATION_SETTING:
             if value not in PROFILE_OPTIONS:
                 return self.tr('Select a valid Tower rotation profile.')
         elif key == 'Target Stars':
@@ -313,13 +321,15 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         return self._abyss_timer_value
 
     def manual_defense_enabled(self):
-        return self._toa_combat_active and bool(self.config.get(MANUAL_DEFENSE_SETTING, False))
+        return self._toa_combat_active and (bool(self.config.get(MANUAL_DEFENSE_SETTING, False))
+                                            or self.config.get(MODE_SETTING) == ADAPTIVE_MODE)
 
     def _manual_defense_sampling_active(self):
         # Read only executor state; never touch screenshots or send input
         # from the monitor thread. Stop sampling when paused or stopped.
         return (self._toa_combat_active and self._in_combat
-                and bool(self.config.get(MANUAL_DEFENSE_SETTING, False))
+                and (bool(self.config.get(MANUAL_DEFENSE_SETTING, False))
+                     or self.config.get(MODE_SETTING) == ADAPTIVE_MODE)
                 and time.monotonic() < self._toa_deadline
                 and self.executor.current_task is self
                 and not self.executor.paused and not self.paused
@@ -509,6 +519,9 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         current = self._recovery_current(signature, profile)
         if current is None:
             raise error
+        if isinstance(profile, AdaptiveTeamRotation) and profile.protected_for_fallback(current):
+            self.log_info(f"Tower adaptive: {current.name} protected phase still active; no generic swap.", notify=True)
+            raise error
         # Last resort: existing character routines, not a blind early Intro.
         # Once degraded, do not alternate between profiles or restart the
         # opener. Keep the original attempt timer and result handling.
@@ -589,10 +602,68 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self._toa_last_timer_seen = now
         return True
 
+    def _adaptive_native(self):
+        profile = getattr(self, '_toa_team_rotation', None)
+        return profile if isinstance(profile, AdaptiveTeamRotation) and profile.native_running else None
+
+    def check_combat(self):
+        profile = self._adaptive_native()
+        if profile is not None and not self.in_liberation:
+            profile.check_native_deadline()
+        return super().check_combat()
+
+    def sleep_check(self):
+        profile = self._adaptive_native()
+        if profile is not None and not self.in_liberation:
+            profile.check_native_deadline()
+        return super().sleep_check()
+
+    def mouse_down(self, *args, **kwargs):
+        profile = self._adaptive_native()
+        if profile is not None:
+            # Native handlers in this profile hold the default attack button.
+            profile.native_mouse = (args, kwargs)
+        return super().mouse_down(*args, **kwargs)
+
+    def mouse_up(self, *args, **kwargs):
+        result = super().mouse_up(*args, **kwargs)
+        profile = self._adaptive_native()
+        if profile is not None:
+            profile.native_mouse = None
+        return result
+
+    def send_key_down(self, key, *args, **kwargs):
+        profile = self._adaptive_native()
+        if profile is not None:
+            profile.native_keys.add(key)
+        return super().send_key_down(key, *args, **kwargs)
+
+    def send_key_up(self, key, *args, **kwargs):
+        result = super().send_key_up(key, *args, **kwargs)
+        profile = self._adaptive_native()
+        if profile is not None:
+            profile.native_keys.discard(key)
+        return result
+
+    def _release_adaptive_native_inputs(self, profile):
+        # Release only holds made by this native pass, never user input.
+        try:
+            if profile.native_mouse is not None:
+                # Native holds use the default attack mouse button.
+                super().mouse_up()
+                profile.native_mouse = None
+        finally:
+            for key in tuple(profile.native_keys):
+                super().send_key_up(key)
+                profile.native_keys.discard(key)
+
     def switch_next_char(self, current_char, post_action=None, free_intro=False, target_low_con=False):
         if self._toa_team_rotation is None:
             return super().switch_next_char(current_char, post_action, free_intro, target_low_con)
         profile = self._toa_team_rotation
+        if isinstance(profile, AdaptiveTeamRotation) and profile.native_running:
+            profile.capture_native_switch(current_char)
+            return
         if isinstance(profile, GuidedTeamRotation) and profile.setup_in_progress:
             if (current_char.name != 'Carlotta' or not profile.opener_pending
                     or not guided_team_matches(profile.profile, self.chars)):
@@ -817,9 +888,10 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             if not self.load_chars() or self.get_current_char() is None:
                 self.log_info('Tower team could not be loaded; stopped before starting.', notify=True)
                 return ToAResult()
-            choice = selected_profile(self.config, PROFILE_SETTING)
+            adaptive = self.config.get(MODE_SETTING, GUIDED_MODE) == ADAPTIVE_MODE
+            choice = resolve_profile(self.config, PROFILE_SETTING, self.chars)
             if choice not in PROFILE_OPTIONS:
-                self.log_info('Unknown Tower rotation selection; stopped before starting.', notify=True)
+                self.log_info('Tower rotation mode/profile does not match the detected party; stopped before starting.', notify=True)
                 return ToAResult()
             preview = choice == AUGUSTA_PROFILE
             guided = choice in GUIDED_ORDERS
@@ -879,14 +951,18 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                     self.log_info('Tower rotation preview: team or opener changed after challenge start; stopped.', notify=True)
                     return ToAResult()
                 self._toa_team_rotation = AugustaTeamRotation(self, augusta_first=augusta_first)
+                if adaptive:
+                    self.log_info("Tower adaptive: using the established Augusta native/guided hybrid.")
                 prefix = 'Augusta (one-time skill setup) -> ' if augusta_first else ''
                 self.log_info(f'Tower rotation preview enabled: {prefix}Shorekeeper -> Iuno -> Augusta.', notify=True)
             elif guided:
                 if guided_order(choice, self.chars) != planned_order or self.get_current_char().name != opener_name:
                     self.log_info('Tower guided: party or opener changed after challenge start; stopped.', notify=True)
                     return ToAResult()
-                self._toa_team_rotation = GuidedTeamRotation(self, choice)
-                self.log_info(f'Tower guided enabled: {choice}; cycle: {" -> ".join(planned_order)}. Experimental HUD-based rotation.', notify=True)
+                rotation_class = AdaptiveTeamRotation if adaptive else GuidedTeamRotation
+                self._toa_team_rotation = rotation_class(self, choice)
+                mode_label = "adaptive" if adaptive else "guided"
+                self.log_info(f'Tower {mode_label} enabled: {choice}; cycle: {" -> ".join(planned_order)}. Experimental HUD-based rotation.', notify=True)
             now = time.monotonic()
             self._toa_last_timer_seen = now
             self._toa_deadline = now + self.MAX_COMBAT_SECONDS
@@ -930,7 +1006,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         target = self.config.get('Target Stars', 3)
         maximum = self.config.get('Maximum Retries', 3)
         if (self.validate_config('Target Stars', target) or self.validate_config('Maximum Retries', maximum)
-                or self.validate_config(ROTATION_SETTING, self.config.get(ROTATION_SETTING, LEGACY_PROFILE))):
+                or self.validate_config(ROTATION_SETTING, self.config.get(ROTATION_SETTING, LEGACY_PROFILE))
+                or self.validate_config(MODE_SETTING, self.config.get(MODE_SETTING, GUIDED_MODE))):
             self.log_info('Invalid Tower target or retry count; no game actions were taken.', notify=True)
             return
 

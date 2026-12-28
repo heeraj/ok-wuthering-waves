@@ -91,4 +91,5 @@ class Chisa(BaseChar):
         if self.is_forte_full():
             return False
         self.heavy_attack(3.5)
+        self.last_forte_finish = time.time()
         return True

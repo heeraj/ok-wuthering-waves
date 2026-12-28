@@ -196,6 +196,7 @@ class Cartethyia(BaseChar):
     def try_lib_big(self):
         if self.is_lib_big_available():
             if self.click_liberation():
+                self.last_final_liberation = time.time()
                 self.is_cartethyia = True
                 self.click_resonance()
                 return True

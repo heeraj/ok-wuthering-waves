@@ -445,3 +445,48 @@ trigger):
 Standalone sampler tests:
 `python -m unittest discover -s tests -p "TestToAManualDefense.py"`.
 Actual Windows and in-game behavior still require live verification.
+
+## Adaptive Team Rotation (experimental)
+
+In **Tower of Adversity (Assisted) → Settings**, choose **Combat Mode**:
+- Generic Auto Combat overrides the profile and runs the existing native engine.
+- Guided Team Rotation preserves the previous Rotation Profile behavior (default).
+- Adaptive Team Rotation uses a matching named profile or auto-matches the detected roster when Rotation Profile is Existing settings or Generic Auto Combat. Unrecognized/nonmatching parties stop before challenge start. Existing opener requirements still apply.
+
+Adaptive initially uses native character handlers for Sanhua, Zhezhi, Carlotta,
+Cartethyia, Aero Rover, support Chisa and Yangyang: Xuanling. Native swap requests
+are deferred, never treated as a free Intro. Existing guided follow-ups and a live
+double-read of full Concerto control the ordered handoff. Native actions and HUD
+returns are milestones, not hit confirmations. Shorekeeper, Baizhi, Verina,
+Mornye, Lingyang and DPS-configured Chisa retain calibrated guided steps. The
+Augusta/Iuno/Shorekeeper profile retains its existing native/guided hybrid and
+optional opener, rather than replacing the previously tested cycle.
+
+A native pass has a cooperative 24-second checkpoint budget (animations and
+blocking framework calls may extend it). Continuation and recovery are bounded.
+Known Carlotta burst, transformed Cartethyia, Zhezhi blue chain and Lingyang Lion
+windows prevent degraded handoffs; an unresolved protected phase stops rather
+than blindly switching. If no protected phase is observed and recovery cannot
+finish, the existing same-party-verified generic fallback remains available
+and logs that full rotation/buff completion is unverified. Concerto top-up
+responds to the current observed ring; it does not auto-read equipped weapons,
+Sequence nodes, energy regeneration, or buffs.
+
+Adaptive enables manual defense assistance regardless of the separate toggle.
+The explicit Shorekeeper recovery-dodge helper is suppressed; existing attack
+routines' movement/animation cancels are unchanged. Foreground PostMessage
+input sampling logs manual dodge and left-click attack/parry inputs where
+supported; no automatic dodge/parry detector or success inference is added.
+
+Suggested live acceptance checks on the Standard 1920x1080 client:
+1. Start with Sanhua/Lingyang, then repeat with Baizhi or another listed support.
+2. Test Carlotta/Zhezhi/Mornye and the two-character core with a universal healer.
+3. Test Cartethyia/Aero Rover and Xuanling/Chisa; check each native pass,
+   deferred switch, continuation, and confirmed Intro in the log.
+4. Repeat Augusta/Iuno/Shorekeeper with the previously tested opener.
+5. Manually dodge during a native field and inspect input counters and progress.
+   Do not expect a parry-success count. Check no partial swap occurs on HUD loss.
+6. Verify Generic and Guided modes still behave as before.
+
+Offline tests: `python -m unittest discover -s tests -p "TestToA*Rotation.py"`.
+Live timing, buff uptime, action hits, and three-star performance remain unverified.

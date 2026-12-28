@@ -48,9 +48,11 @@ class Zhezhi(BaseChar):
             self.check_combat()
             self.task.next_frame()
         jump_intval = time.time() + 0.4
+        requested = False
         self.task.mouse_down()
         while self.resonance_available() and self.resonance_blue():
             self.send_resonance_key()
+            requested = True
             if self.need_fast_perform() and time.time() - start > 1.1:
                 break
             if self.is_con_full() and (self.char_carlotta is None or self.con_lock()):
@@ -63,6 +65,8 @@ class Zhezhi(BaseChar):
             self.check_combat()
             self.task.next_frame()
         self.task.mouse_up()
+        if requested and not self.resonance_blue():
+            self.last_blue_chain_return = time.time()
 
     def con_lock(self):
         return self.char_carlotta.get_ready() or self.get_current_con() < 0.6 or (

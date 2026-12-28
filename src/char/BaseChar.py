@@ -501,6 +501,8 @@ class BaseChar:
             success = self.task.wait_until(lambda: not check_fun(), time_out=2)
             self.task.mouse_up()
             self.sleep(0.05)
+            if success:
+                self.last_forte_clear = time.time()
             return success
 
     def send_liberation_key(self, after_sleep=0, interval=-1, down_time=0.01):

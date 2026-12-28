@@ -182,7 +182,7 @@ class GuidedTeamRotation:
         self._guard(char)
         return cleared and not marker()
 
-    def _start_field(self, char):
+    def _start_field(self, char, *, wait_intro=True):
         self.actor = char
         self.started = time.monotonic()
         self.lib_count = 0
@@ -218,7 +218,8 @@ class GuidedTeamRotation:
         char.last_perform = time.time()
         self._guard(char)
         self.task.log_info(f'Tower guided: {char.name} entry intro={char.has_intro}')
-        char.wait_intro(click=False)
+        if wait_intro:
+            char.wait_intro(click=False)
         self._guard(char)
         if char.name == 'ShoreKeeper' and self.sk_liberation_at is not None:
             age = time.monotonic() - self.sk_liberation_at
