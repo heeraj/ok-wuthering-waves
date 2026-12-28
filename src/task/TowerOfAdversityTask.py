@@ -65,6 +65,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
     PREVIEW_SHOREKEEPER_SWITCH_GRACE = 9
     AUGUSTA_OPENER_IDLE_SECONDS = 4.5
     ROTATION_TIMER_READS = 3
+    GUIDED_HUD_WAIT = 6
+    GUIDED_HUD_READS = 80
     RESULT_TIMEOUT = 15
     RECHALLENGE_TIMEOUT = 30
 
@@ -342,14 +344,16 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self.log_debug('Tower combat guard: challenge HUD lost beyond the timer grace window')
         return self.reset_to_false(reason='Tower challenge HUD lost')
 
-    def _rotation_ready(self):
+    def _rotation_ready(self, guided_wait=False):
         """Require fresh positive timer and party HUD before a new rotation.
 
         Brief OCR flicker is not a new result. Try a bounded number of fresh
         frames without any input, and never reuse the stale timer to attack.
         World/revive/result/zero timer and the hard deadline remain terminal.
         """
-        for _ in range(self.ROTATION_TIMER_READS):
+        reads = self.GUIDED_HUD_READS if guided_wait else self.ROTATION_TIMER_READS
+        waited = False
+        for _ in range(reads):
             self.next_frame()
             now = time.monotonic()
             if not self._toa_combat_active or not self._in_combat or now >= self._toa_deadline:
@@ -362,11 +366,19 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                     self._toa_timer_expired = True
                     return False
                 self._toa_last_timer_seen = now
+                if waited:
+                    self.log_info('Tower guided: challenge HUD reacquired; resuming with fresh timer')
                 return True
             if self._toa_attempt_confirmed and self.recognize_challenge_result().outcome != ToAOutcome.UNKNOWN:
                 return False
-            if now - self._toa_last_timer_seen > self._timer_grace_seconds():
+            # Guided field transitions may briefly hide the team and timer.
+            # This is a read-only wait, never permission to act on stale data.
+            grace = max(self.GUIDED_HUD_WAIT, self._timer_grace_seconds()) if guided_wait else self._timer_grace_seconds()
+            if now - self._toa_last_timer_seen > grace:
                 return False
+            if guided_wait and not waited:
+                self.log_info('Tower guided: challenge HUD briefly missing; waiting without inputs')
+                waited = True
         return False
 
     def _run_tower_combat(self):
@@ -767,4 +779,5 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             self._toa_attempt_confirmed = False
             self._toa_timer_expired = False
             self.use_liberation = previous_liberation
+
 

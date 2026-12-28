@@ -16,6 +16,7 @@ class TestToAGuidedRotation(unittest.TestCase):
         self.task = Mock()
         self.task._rotation_ready.return_value = True
         self.task.get_current_con.return_value = .5
+        self.task.get_cd.return_value = 0
 
     def party(self, choice, order=None):
         names = order or GUIDED_ORDERS[choice]
@@ -270,22 +271,76 @@ class TestToAGuidedRotation(unittest.TestCase):
             self.profile._carlotta_setup(char)
         self.task.switch_next_char.assert_not_called()
 
-    def test_carlotta_does_not_switch_after_one_liberation(self):
+    def test_carlotta_uses_one_cinematic_then_follows_live_burst(self):
         self.party(CARLOTTA_PROFILE)
         char = self.select('Carlotta')
         self.profile.opener_pending = False
         self.profile.forte_seen = True
         self.task.get_current_con.return_value = 1
+        # Reproduce the log: only the opening R can confirm a cinematic.
+        char.click_liberation.side_effect = [True, False]
+        self.profile._carlotta_step(char)
+        self.assertEqual(self.profile.lib_count, 1)
         for _ in range(5):
             self.profile._carlotta_step(char)
             self.assertFalse(self.profile.ready)
+        char.click_liberation.assert_called_once_with(click_f=False)
+        self.assertEqual(char.send_liberation_key.call_count, 5)
+        char.continues_normal_attack.assert_not_called()
+        char.click_resonance.assert_not_called()
+        # Full Concerto alone must not authorize a switch.
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+        char.liberation_available.return_value = False
+        self.task.get_cd.return_value = 20
         self.profile._carlotta_step(char)
-        self.assertEqual(self.profile.lib_count, 6)
+        self.assertTrue(self.profile.carlotta_burst_finished)
         self.assertFalse(self.profile.ready)
         char.get_forte.return_value = 1
         char.has_cd.return_value = True
         self.profile._carlotta_step(char)
         self.assertTrue(self.profile.ready)
+        self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile.next_target(char, True).name, 'Mornye')
+
+    def test_carlotta_temporary_dark_or_short_cooldown_is_not_finisher(self):
+        self.party(CARLOTTA_PROFILE)
+        char = self.select('Carlotta')
+        self.profile.forte_seen = True
+        self.profile._carlotta_step(char)
+        self.profile._carlotta_step(char)
+        char.liberation_available.return_value = False
+        self.task.get_cd.return_value = .5
+        self.profile._carlotta_step(char)
+        self.assertFalse(self.profile.carlotta_burst_finished)
+        self.task.get_cd.side_effect = [20, 0]
+        self.profile._carlotta_step(char)
+        self.assertFalse(self.profile.carlotta_burst_finished)
+        self.assertFalse(self.profile.ready)
+        char.click_resonance.assert_not_called()
+        char.continues_normal_attack.assert_not_called()
+
+    def test_carlotta_burst_requests_without_cooldown_do_not_authorize_swap(self):
+        self.party(CARLOTTA_PROFILE)
+        char = self.select('Carlotta')
+        self.profile.forte_seen = True
+        self.profile._carlotta_step(char)
+        self.profile.carlotta_burst_requests = 30
+        with self.assertRaisesRegex(RotationIncomplete, 'cooldown not observed'):
+            self.profile._carlotta_step(char)
+        self.assertFalse(self.profile.ready)
+        char.switch_next_char.assert_not_called()
+
+    def test_carlotta_cooldown_before_any_followup_is_not_verified(self):
+        self.party(CARLOTTA_PROFILE)
+        char = self.select('Carlotta')
+        self.profile.forte_seen = True
+        self.profile._carlotta_step(char)
+        self.task.get_cd.return_value = 20
+        char.liberation_available.return_value = False
+        with self.assertRaisesRegex(RotationIncomplete, 'before follow-up'):
+            self.profile._carlotta_step(char)
+        self.assertFalse(self.profile.ready)
 
     def test_mornye_forte_before_liberation(self):
         self.party(CARLOTTA_PROFILE)
@@ -348,3 +403,4 @@ class TestToAGuidedRotation(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

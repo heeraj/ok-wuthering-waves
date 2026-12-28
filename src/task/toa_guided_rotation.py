@@ -99,7 +99,7 @@ class GuidedTeamRotation:
     def _guard(self, char):
         if guided_order(self.profile, self.task.chars) != self.order:
             raise RotationIncomplete('guided rotation: team changed')
-        if not self.task._rotation_ready():
+        if not self.task._rotation_ready(guided_wait=True):
             raise RotationIncomplete('guided rotation: challenge HUD unavailable')
         in_team, index, count = self.task.in_team()
         if (not in_team or index != char.index or count != len(self.order)
@@ -166,6 +166,9 @@ class GuidedTeamRotation:
         self.actor = char
         self.started = time.monotonic()
         self.lib_count = 0
+        self.carlotta_burst_started = None
+        self.carlotta_burst_requests = 0
+        self.carlotta_burst_finished = False
         self.skill_requested = False
         self.heavy_requested = False
         self.forte_seen = False
@@ -455,16 +458,54 @@ class GuidedTeamRotation:
                 if not self._skill(char, 1.1):
                     self._basic(char, .75)
                 return
-        if self.lib_count < 6:
-            if not self._lib(char):
-                # If an animation is still in progress, the guard waits for
-                # HUD evidence; never count a blind R input as a shot.
+        # Only the opening R needs the normal cinematic confirmation. Death
+        # Knell and Fatal Finale accept R/basic attack without necessarily
+        # hiding the party HUD. Do not require five more cinematic returns.
+        if not self.lib_count:
+            if self._lib(char):
+                self.carlotta_burst_started = time.monotonic()
+                self.task.log_info('Tower guided: Carlotta Twilight Tango entry observed')
+            else:
                 self._basic(char, .4)
+            return
+        if not self.carlotta_burst_finished:
+            self._guard(char)
+            if self.task.get_cd('liberation') >= 3 and not char.liberation_available():
+                # Two fresh frames of multi-second R cooldown (not just a dark
+                # icon during animation). This is end-of-mode evidence, not
+                # verification that every shot hit or the Finisher landed.
+                self.task.next_frame()
+                self._guard(char)
+                if self.task.get_cd('liberation') >= 3 and not char.liberation_available():
+                    if not self.carlotta_burst_requests:
+                        raise RotationIncomplete('Carlotta: Liberation ended before follow-up input')
+                    self.carlotta_burst_finished = True
+                    self.task.log_info(f'Tower guided: Carlotta Liberation cooldown confirmed; '
+                                       f'follow-up requests={self.carlotta_burst_requests} (hits unverified)')
+                    return
+            if (self.carlotta_burst_requests >= 30 or
+                    time.monotonic() - self.carlotta_burst_started >= 16):
+                raise RotationIncomplete('Carlotta: Liberation finishing cooldown not observed')
+            # Avoid the generic click_liberation helper here: it can report
+            # false even when a shot fires. The kit also accepts normal attack
+            # while in Twilight Tango; use R whenever its icon is available.
+            if char.liberation_available():
+                self._guard(char)
+                char.send_liberation_key()
+                self.carlotta_burst_requests += 1
+                char.sleep(.35, check_combat=False)
+                self._guard(char)
+                self.task.log_info(f'Tower guided: Carlotta burst R requested #{self.carlotta_burst_requests}')
+            else:
+                # An unavailable R without a confirmed cooldown is ambiguous.
+                # Read more frames instead of sending an unrelated basic attack.
+                char.sleep(.25, check_combat=False)
+                self._guard(char)
             return
         if not self.followup:
             self._skill(char, 1.2)
             self.followup = bool(char.get_forte() >= 1 and char.has_cd('resonance'))
-        self.ready = self.forte_seen and self.lib_count >= 6 and self.followup
+        self.ready = self.forte_seen and self.carlotta_burst_finished and self.followup
         if not self.ready or self._con(char) != 1:
             self._basic(char, .65)
 
@@ -494,7 +535,8 @@ class GuidedTeamRotation:
                 return
             marker = (self.lib_count, self.skill_requested, self.heavy_requested,
                       self.forte_seen, self.followup, self.blue_seen,
-                      self.lion_steps, self.support_built, self.support_forte_attempted)
+                      self.lion_steps, self.support_built, self.support_forte_attempted,
+                      self.carlotta_burst_requests, self.carlotta_burst_finished)
             if con >= best + .02 or marker != previous:
                 best = max(best, con)
                 stalls = 0
@@ -523,3 +565,4 @@ class GuidedTeamRotation:
                                f'liberation_cast={bool(self.lib_count)}, forte_attempted={self.support_forte_attempted} '
                                '(healing/buff application not visually verified)')
         self.task.log_info(f'Tower guided: {char.name} confirmed full Concerto; next={self.next_target(char, True).name}')
+

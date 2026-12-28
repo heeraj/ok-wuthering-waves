@@ -621,6 +621,30 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.assertEqual(self.task.get_abyss_remaining_time.call_count, 2)
         self.assertEqual(self.task._toa_last_timer_seen, 103.5)
 
+    def test_guided_hud_wait_reacquires_after_multiple_missing_frames(self):
+        self.mock_active_combat(remaining=None)
+        self.task.next_frame = Mock()
+        self.task.get_abyss_remaining_time.side_effect = [None] * 5 + [258.15]
+        self.task.log_info = Mock()
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', side_effect=[101, 102, 103, 104, 105, 105.2]):
+            self.assertTrue(self.task._rotation_ready(guided_wait=True))
+        self.assertEqual(self.task.next_frame.call_count, 6)
+        self.assertEqual(self.task._toa_last_timer_seen, 105.2)
+        self.assertTrue(all(call.kwargs == {'force': True} for call in self.task.get_abyss_remaining_time.call_args_list))
+
+    def test_guided_hud_wait_does_not_attack_after_timeout_or_result(self):
+        self.mock_active_combat(remaining=None)
+        self.task.next_frame = Mock()
+        self.task.log_info = Mock()
+        self.task._toa_attempt_confirmed = True
+        self.task.recognize_challenge_result = Mock(return_value=ToAResult())
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=109):
+            self.assertFalse(self.task._rotation_ready(guided_wait=True))
+        self.task.recognize_challenge_result.return_value = ToAResult(ToAOutcome.SUCCESS, 3)
+        with patch('src.task.TowerOfAdversityTask.time.monotonic', return_value=101):
+            self.assertFalse(self.task._rotation_ready(guided_wait=True))
+        self.assertEqual(self.task.next_frame.call_count, 2)
+
     def test_rotation_timer_recheck_stops_for_confirmed_result_or_zero(self):
         for remaining, result in [(0, ToAResult()),
                                   (None, ToAResult(ToAOutcome.SUCCESS, 3))]:
@@ -1220,4 +1244,5 @@ class TestTowerOfAdversityTask(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
