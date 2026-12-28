@@ -288,7 +288,8 @@ Use Liberation and the indicated active starting character.
 | Profile | Initial active | Regular handoffs |
 | --- | --- | --- |
 | Augusta / Iuno / Shorekeeper | Shorekeeper (Augusta if Augusta First Opener is enabled) | Shorekeeper -> Iuno -> Augusta |
-| Lingyang / Sanhua | Sanhua | Sanhua -> Lingyang |
+| Lingyang / Sanhua (duo) | Sanhua | Sanhua -> Lingyang |
+| Lingyang / Sanhua with Baizhi, Verina, or Shorekeeper | Equipped healer | Healer -> Sanhua -> Lingyang |
 | Carlotta / Zhezhi / Mornye | Carlotta | Carlotta E setup -> Mornye -> Zhezhi -> Carlotta; one early setup switch only |
 
 The new profiles do not assume signature weapons, Sequence levels, Echo
@@ -317,3 +318,37 @@ Live acceptance: compare two complete uninterrupted cycles with the prior
 generic rotation and inspect the `Tower guided:` logs for any stalled
 prerequisite or incorrect HUD marker. The new profiles are experimental;
 do not claim 3-star clears or perfect Intro/Outro buff timing from unit tests.
+
+### Optional third support for two-resonator cores
+
+Select the same Lingyang / Sanhua dropdown option. No extra dropdown or
+weapon input is needed. A two-member party is useful for conserving vigor
+on the lower side-tower floors; for harder floors (e.g. floor 4) add exactly
+one of Baizhi, Verina or Shorekeeper and select that healer as the active
+character before running the task. The task detects the team, requires
+matching names/slot count and rechecks after F. The core's intentional
+Sanhua -> Lingyang handoff is never diverted. These are reusable support
+policies, not a guarantee of every buff landing.
+
+- Shorekeeper retains the late Liberation approach used by the Augusta
+  preview: basics, E, short Forte attack/plunge, R around 80% Concerto,
+  Echo immediately before the full-Concerto handoff. The task records
+  return-Intro timing but does not identify Discernment from its animation.
+- Verina uses a short opening ground chain when no Intro is available,
+  E, R when available and air attacks to recover Concerto when required.
+  If R is unavailable, E plus the attempted Forte heal and verified
+  full Concerto allow a handoff rather than stalling on R.
+- Baizhi uses basics to build Concentration, R when available, and E to
+  consume the built stacks. Additional basics/heavy are attempted only
+  while short of full Concerto. The policy does not track the Euphonia
+  pickup or verify individual Forte stacks/healing/buff propagation.
+
+Source rotation guides reviewed 2026-12-28:
+- https://www.prydwen.gg/wuthering-waves/characters/baizhi
+- https://www.prydwen.gg/wuthering-waves/characters/verina
+- https://www.prydwen.gg/wuthering-waves/characters/the-shorekeeper
+
+For calibration, compare logs with the duo baseline and record the healer
+and weapon rank, whether each Intro/Outro activated, and completion time.
+Actual game timing and floor-4 performance remain unverified. The existing
+Augusta and Carlotta/Mornye profiles are unchanged.

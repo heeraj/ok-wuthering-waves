@@ -17,6 +17,10 @@ GUIDED_ORDERS = {
     CARLOTTA_PROFILE: ('Mornye', 'Zhezhi', 'Carlotta'),
 }
 GUIDED_OPENERS = {LINGYANG_PROFILE: 'Sanhua', CARLOTTA_PROFILE: 'Carlotta'}
+UNIVERSAL_SUPPORTS = frozenset(('Baizhi', 'Verina', 'ShoreKeeper'))
+# Additional two-resonator cores can opt into the same support policies.
+OPTIONAL_SUPPORT_CORES = frozenset((LINGYANG_PROFILE,))
+
 
 
 def selected_profile(config, legacy_setting):
@@ -26,11 +30,39 @@ def selected_profile(config, legacy_setting):
     return choice
 
 
+def guided_order(profile, chars):
+    """Return the fixed handoff order for the observed roster, or None.
+
+    Exactly one supported healer may precede an optional two-character
+    core. Never reinterpret an unknown third character as a healer.
+    """
+    core = GUIDED_ORDERS.get(profile)
+    if not core or len(chars) not in (2, 3):
+        return None
+    names = {getattr(c, 'name', None) for c in chars}
+    indices = {getattr(c, 'index', None) for c in chars}
+    if len(names) != len(chars) or indices != set(range(len(chars))):
+        return None
+    if names == set(core):
+        return core
+    if profile in OPTIONAL_SUPPORT_CORES and len(chars) == len(core) + 1 and set(core) <= names:
+        support = names - set(core)
+        if len(support) == 1 and support <= UNIVERSAL_SUPPORTS:
+            return (next(iter(support)), *core)
+    return None
+
+
 def guided_team_matches(profile, chars):
-    order = GUIDED_ORDERS.get(profile, ())
-    return (bool(order) and len(chars) == len(order)
-            and {getattr(c, 'name', None) for c in chars} == set(order)
-            and {getattr(c, 'index', None) for c in chars} == set(range(len(order))))
+    return guided_order(profile, chars) is not None
+
+
+def guided_opener(profile, chars):
+    order = guided_order(profile, chars)
+    if order is None:
+        return None
+    if profile in OPTIONAL_SUPPORT_CORES:
+        return order[0]
+    return GUIDED_OPENERS[profile]
 
 
 class GuidedTeamRotation:
@@ -39,20 +71,22 @@ class GuidedTeamRotation:
     MAX_STALLED_STEPS = 10
 
     def __init__(self, task, profile):
-        if not guided_team_matches(profile, task.chars):
+        order = guided_order(profile, task.chars)
+        if not order:
             raise RotationIncomplete('selected rotation does not match detected party')
         self.task = task
         self.profile = profile
-        self.order = GUIDED_ORDERS[profile]
+        self.order = order
         self.opener_pending = profile == CARLOTTA_PROFILE
         # This flag is for the legacy Augusta opener only. A distinct flag
         # prevents accidental use of Augusta-specific handoff conditions.
         self.opener_in_progress = False
         self.setup_in_progress = False
         self.actor = None
+        self.sk_liberation_at = None
 
     def next_target(self, current, has_intro):
-        if not guided_team_matches(self.profile, self.task.chars):
+        if guided_order(self.profile, self.task.chars) != self.order:
             return current
         if self.setup_in_progress and current.name == 'Carlotta':
             name = 'Mornye'
@@ -63,6 +97,8 @@ class GuidedTeamRotation:
         return next(c for c in self.task.chars if c.name == name)
 
     def _guard(self, char):
+        if guided_order(self.profile, self.task.chars) != self.order:
+            raise RotationIncomplete('guided rotation: team changed')
         if not self.task._rotation_ready():
             raise RotationIncomplete('guided rotation: challenge HUD unavailable')
         in_team, index, count = self.task.in_team()
@@ -140,11 +176,118 @@ class GuidedTeamRotation:
         self.lion_steps = 0
         self.ready = False
         self.echo_requested = False
+        self.support_built = False
+        self.support_basic_time = 0.0
+        self.support_forte_attempted = False
         char.last_perform = time.time()
         self._guard(char)
         self.task.log_info(f'Tower guided: {char.name} entry intro={char.has_intro}')
         char.wait_intro(click=False)
         self._guard(char)
+        if char.name == 'ShoreKeeper' and self.sk_liberation_at is not None:
+            age = time.monotonic() - self.sk_liberation_at
+            self.task.log_info(f'Tower guided: Shorekeeper return intro={char.has_intro}, '
+                               f'{age:.1f}s since realm cast (Discernment not visually verified)')
+            self.sk_liberation_at = None
+
+    def _support_basic(self, char, seconds):
+        self._basic(char, seconds)
+        self.support_basic_time += seconds
+
+    def _support_plunge(self, char, duration=.55):
+        # Jump and short attack window, not a claimed Frost/Photosynthesis hit.
+        self._guard(char)
+        self.task.jump(after_sleep=.2)
+        self._basic(char, duration)
+        self._guard(char)
+        self.support_forte_attempted = True
+        self.support_basic_time = 0.0
+
+    def _shorekeeper_support_step(self, char):
+        # Follow the Augusta profile's conservative late-realm policy.
+        # The realm must be cast before the healer's full-Concerto handoff;
+        # only the observed return from R is treated as a cast marker.
+        if not self.support_built:
+            self._support_basic(char, 1.2 if char.has_intro else 1.8)
+            self.skill_requested = self._skill(char)
+            self._support_basic(char, .9)
+            self.support_built = True
+        if self.lib_count and self._con(char) == 1:
+            self.ready = True
+            return
+        self.skill_requested = self._skill(char) or self.skill_requested
+        self._guard(char)
+        if char.is_mouse_forte_full() or char.is_forte_full():
+            self._hold(char, .45)
+            self.support_forte_attempted = True
+            self.support_basic_time = 0
+        elif self.support_basic_time >= 2:
+            self._support_plunge(char, .35)
+            self.support_basic_time = 0
+        con = self._con(char)
+        if (not self.lib_count and self.support_forte_attempted and con >= .80
+                and self._lib(char)):
+            self.sk_liberation_at = time.monotonic()
+            self.task.log_info(f'Tower guided: Shorekeeper late realm cast near handoff, concerto before R={con:.0%}')
+        self.ready = bool(self.lib_count and self.support_forte_attempted)
+        if not self.ready or self._con(char) != 1:
+            self._support_basic(char, .85)
+
+    def _verina_support_step(self, char):
+        # Intro and E can supply Photosynthesis without a long ground chain.
+        # With no Intro, charge first; do not assume Sequence 2 / Variation.
+        if not self.support_built:
+            if not char.has_intro:
+                self._support_basic(char, 1.2)
+            self.support_built = True
+        if not self.skill_requested:
+            self.skill_requested = self._skill(char)
+            if not self.skill_requested:
+                self._support_basic(char, .65)
+                return
+        if not self.lib_count:
+            self._lib(char)
+        # Even if the ring filled via Variation, try healing through the
+        # Forte air attacks when R is missing. More attacks only if needed.
+        con = self._con(char)
+        if not self.support_forte_attempted and (con != 1 or not self.lib_count):
+            self._support_plunge(char, .8)
+        self.ready = bool(self.skill_requested and
+                          (self.lib_count or self.support_forte_attempted))
+        if self._con(char) != 1:
+            if self.support_forte_attempted and self.support_basic_time >= 1.2:
+                self._support_plunge(char, .65)
+                self.support_basic_time = 0
+            else:
+                self._support_basic(char, .65)
+                self._skill(char)
+
+    def _baizhi_support_step(self, char):
+        # Basics generate Concentration. E and the heavy attack consume it;
+        # prioritize a charged E rather than casting it into an empty gauge.
+        if not self.support_built:
+            self._support_basic(char, 1.0)
+            self.support_built = True
+        if not self.lib_count:
+            self._lib(char)
+        if not self.skill_requested:
+            if self.support_basic_time < 1.8 and not char.is_forte_full():
+                self._support_basic(char, .85)
+            self.skill_requested = self._skill(char)
+            if self.skill_requested:
+                self.support_basic_time = 0
+            else:
+                self._support_basic(char, .65)
+                return
+        # The charged skill already consumes Forte. A heavy is needed only
+        # if live Concerto still falls short (not a presumed weapon rank).
+        self.ready = self.skill_requested
+        if self._con(char) != 1:
+            self._support_basic(char, .95)
+            if self._con(char) != 1 and (char.is_forte_full() or self.support_basic_time >= 1.8):
+                self._hold(char, .6)
+                self.support_forte_attempted = True
+                self.support_basic_time = 0
 
     def _carlotta_setup(self, char):
         if char.name != 'Carlotta':
@@ -326,7 +469,7 @@ class GuidedTeamRotation:
             self._basic(char, .65)
 
     def perform(self, char):
-        if not guided_team_matches(self.profile, self.task.chars):
+        if guided_order(self.profile, self.task.chars) != self.order:
             raise RotationIncomplete('guided rotation: team changed')
         self._start_field(char)
         if self.opener_pending:
@@ -334,7 +477,10 @@ class GuidedTeamRotation:
             return
         actions = {'Sanhua': self._sanhua_step, 'Lingyang': self._lingyang_step,
                    'Mornye': self._mornye_step, 'Zhezhi': self._zhezhi_step,
-                   'Carlotta': self._carlotta_step}
+                   'Carlotta': self._carlotta_step,
+                   'ShoreKeeper': self._shorekeeper_support_step,
+                   'Verina': self._verina_support_step,
+                   'Baizhi': self._baizhi_support_step}
         if char.name not in actions:
             raise RotationIncomplete('guided rotation: unexpected character')
         best = -1
@@ -348,7 +494,7 @@ class GuidedTeamRotation:
                 return
             marker = (self.lib_count, self.skill_requested, self.heavy_requested,
                       self.forte_seen, self.followup, self.blue_seen,
-                      self.lion_steps)
+                      self.lion_steps, self.support_built, self.support_forte_attempted)
             if con >= best + .02 or marker != previous:
                 best = max(best, con)
                 stalls = 0
@@ -370,4 +516,10 @@ class GuidedTeamRotation:
             self.task.log_info(f'Tower guided: {char.name} Echo input={self.echo_requested}')
         if self._con(char) != 1:
             raise RotationIncomplete(f'{char.name}: full Concerto lost before handoff')
+        if self.next_target(char, True) is char:
+            raise RotationIncomplete('guided rotation: handoff target not verified')
+        if char.name in UNIVERSAL_SUPPORTS:
+            self.task.log_info(f'Tower guided: {char.name} support handoff, skill_requested={self.skill_requested}, '
+                               f'liberation_cast={bool(self.lib_count)}, forte_attempted={self.support_forte_attempted} '
+                               '(healing/buff application not visually verified)')
         self.task.log_info(f'Tower guided: {char.name} confirmed full Concerto; next={self.next_target(char, True).name}')

@@ -389,6 +389,36 @@ class TestTowerOfAdversityTask(unittest.TestCase):
                 self.task.send_key.assert_called_once_with('f')
                 self.task._run_tower_combat.assert_called_once()
 
+    def test_optional_support_is_the_starter_and_detected_cycle(self):
+        for support in ('Baizhi', 'Verina', 'ShoreKeeper'):
+            with self.subTest(support=support):
+                self._mock_guided_party(LINGYANG_PROFILE, support, ('Lingyang', support, 'Sanhua'))
+                def combat():
+                    self.assertEqual(self.task._toa_team_rotation.order, (support, 'Sanhua', 'Lingyang'))
+                self.task._run_tower_combat.side_effect = combat
+                self.task._run_attempt(True)
+                self.task.send_key.assert_called_once_with('f')
+                self.task._run_tower_combat.assert_called_once()
+
+    def test_duo_with_healer_rejects_wrong_starter_or_count(self):
+        for opener, count in [('Sanhua', 3), ('Verina', 2)]:
+            with self.subTest(opener=opener, count=count):
+                self._mock_guided_party(LINGYANG_PROFILE, opener, ('Sanhua', 'Lingyang', 'Verina'))
+                self.task.in_team.return_value = (True, self.task.get_current_char().index, count)
+                self.task._run_attempt(True)
+                self.task.send_key.assert_not_called()
+
+    def test_optional_support_changed_after_start_is_not_accepted(self):
+        self._mock_guided_party(LINGYANG_PROFILE, 'Verina', ('Sanhua', 'Lingyang', 'Verina'))
+        def changed():
+            self.task.chars[2].name = 'Baizhi'
+            return True
+        self.task.load_chars.side_effect = [True, True]
+        self.task._wait_for_challenge_start.side_effect = lambda *a: changed()
+        self.task._run_attempt(True)
+        self.task.send_key.assert_called_once_with('f')
+        self.task._run_tower_combat.assert_not_called()
+
     def test_guided_selection_mismatch_or_wrong_opener_never_starts(self):
         for party, opener in [(('Carlotta', 'Zhezhi', 'ShoreKeeper'), 'Carlotta'),
                               (('Carlotta', 'Zhezhi', 'Mornye'), 'Zhezhi')]:

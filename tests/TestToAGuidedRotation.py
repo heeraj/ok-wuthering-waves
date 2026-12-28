@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from src.task.toa_guided_rotation import (
     AUGUSTA_PROFILE, CARLOTTA_PROFILE, GENERIC_PROFILE, GUIDED_ORDERS,
     LEGACY_PROFILE, LINGYANG_PROFILE, PROFILE_OPTIONS, ROTATION_SETTING,
-    GuidedTeamRotation, guided_team_matches, selected_profile,
+    GuidedTeamRotation, guided_team_matches, guided_order, guided_opener, selected_profile,
 )
 from src.task.toa_team_rotation import PROFILE_SETTING, RotationIncomplete
 
@@ -61,6 +61,125 @@ class TestToAGuidedRotation(unittest.TestCase):
         sanhua = self.select('Sanhua')
         self.assertEqual(self.profile.next_target(sanhua, True).name, 'Lingyang')
         self.assertIs(self.profile.next_target(sanhua, False), sanhua)
+
+    def test_each_optional_support_is_detected_in_any_party_order(self):
+        from itertools import permutations
+        for support in ('Baizhi', 'Verina', 'ShoreKeeper'):
+            for party in permutations(('Sanhua', 'Lingyang', support)):
+                with self.subTest(party=party):
+                    self.party(LINGYANG_PROFILE, party)
+                    self.assertEqual(guided_order(LINGYANG_PROFILE, self.task.chars),
+                                     (support, 'Sanhua', 'Lingyang'))
+                    self.assertEqual(guided_opener(LINGYANG_PROFILE, self.task.chars), support)
+                    for source, dest in ((support, 'Sanhua'), ('Sanhua', 'Lingyang'),
+                                         ('Lingyang', support)):
+                        current = self.select(source)
+                        self.assertEqual(self.profile.next_target(current, True).name, dest)
+                        self.assertIs(self.profile.next_target(current, False), current)
+
+    def test_unsupported_third_or_missing_core_is_rejected(self):
+        for names in (('Sanhua', 'Lingyang', 'Mornye'), ('Sanhua', 'Verina', 'Baizhi'),
+                      ('Lingyang', 'Sanhua', 'Sanhua')):
+            chars = [Mock(name=n) for n in names]
+            for i, c in enumerate(chars):
+                c.name, c.index = names[i], i
+            self.assertFalse(guided_team_matches(LINGYANG_PROFILE, chars))
+            self.assertIsNone(guided_opener(LINGYANG_PROFILE, chars))
+        self.party(LINGYANG_PROFILE)
+        self.assertEqual(guided_opener(LINGYANG_PROFILE, self.task.chars), 'Sanhua')
+
+    def test_support_identity_cannot_change_mid_attempt(self):
+        self.party(LINGYANG_PROFILE, ('Sanhua', 'Lingyang', 'Verina'))
+        char = self.select('Sanhua')
+        self.task.chars[2].name = 'Baizhi'
+        self.assertIs(self.profile.next_target(char, True), char)
+        with self.assertRaisesRegex(RotationIncomplete, 'team changed'):
+            self.profile._guard(char)
+
+    def test_support_three_member_hud_required(self):
+        self.party(LINGYANG_PROFILE, ('Sanhua', 'Lingyang', 'Verina'))
+        char = self.select('Verina')
+        self.task.in_team.return_value = (True, char.index, 2)
+        with self.assertRaisesRegex(RotationIncomplete, 'party slot'):
+            self.profile._verina_support_step(char)
+        char.click_resonance.assert_not_called()
+
+    def test_shorekeeper_builds_before_late_liberation(self):
+        self.party(LINGYANG_PROFILE, ('Sanhua','Lingyang','ShoreKeeper'))
+        char = self.select('ShoreKeeper')
+        self.task.get_current_con.return_value = .65
+        self.profile._shorekeeper_support_step(char)
+        char.click_liberation.assert_not_called()
+        self.assertTrue(self.profile.support_forte_attempted)
+        self.assertFalse(self.profile.ready)
+        self.task.get_current_con.return_value = .85
+        self.profile._shorekeeper_support_step(char)
+        char.click_liberation.assert_called_once_with(click_f=False)
+        self.assertTrue(self.profile.ready)
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+        self.task.get_current_con.return_value = 1
+        self.profile.prepare_handoff(char)
+        self.assertEqual(self.profile.next_target(char, True).name, 'Sanhua')
+
+    def test_shorekeeper_never_turns_over_without_liberation(self):
+        self.party(LINGYANG_PROFILE, ('Sanhua','ShoreKeeper','Lingyang'))
+        char = self.select('ShoreKeeper')
+        char.liberation_available.return_value = False
+        self.task.get_current_con.return_value = 1
+        self.profile._shorekeeper_support_step(char)
+        self.assertFalse(self.profile.ready)
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+
+    def test_verina_skill_liberation_and_plunge_to_fill_ring(self):
+        self.party(LINGYANG_PROFILE, ('Verina','Sanhua','Lingyang'))
+        char = self.select('Verina')
+        self.task.get_current_con.return_value = .6
+        self.profile._verina_support_step(char)
+        char.click_resonance.assert_called()
+        char.click_liberation.assert_called_once_with(click_f=False)
+        self.task.jump.assert_called_once()
+        self.assertTrue(self.profile.ready)
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+
+    def test_verina_can_use_forte_instead_if_liberation_unavailable(self):
+        self.party(LINGYANG_PROFILE, ('Verina','Sanhua','Lingyang'))
+        char = self.select('Verina')
+        char.liberation_available.return_value = False
+        self.task.get_current_con.return_value = 1
+        self.profile._verina_support_step(char)
+        self.task.jump.assert_called_once()
+        self.assertTrue(self.profile.support_forte_attempted)
+        self.assertTrue(self.profile.ready)
+        self.profile.prepare_handoff(char)
+
+    def test_baizhi_uses_charged_skill_and_extra_heavy_only_if_needed(self):
+        self.party(LINGYANG_PROFILE, ('Baizhi','Sanhua','Lingyang'))
+        char = self.select('Baizhi')
+        calls = []
+        char.continues_normal_attack.side_effect = lambda *a, **k: calls.append('basic')
+        char.click_liberation.side_effect = lambda **kw: calls.append('R') or True
+        char.click_resonance.side_effect = lambda **kw: (calls.append('E') or True, .1, False)
+        self.task.get_current_con.return_value = .55
+        self.profile._baizhi_support_step(char)
+        self.assertEqual(calls[:4], ['basic', 'R', 'basic', 'E'])
+        self.task.mouse_down.assert_not_called()
+        self.profile._baizhi_support_step(char)
+        self.task.mouse_down.assert_called_once()
+        self.assertTrue(self.profile.support_forte_attempted)
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+
+    def test_baizhi_full_concerto_after_skill_does_not_add_heavy(self):
+        self.party(LINGYANG_PROFILE, ('Baizhi','Sanhua','Lingyang'))
+        char = self.select('Baizhi')
+        self.task.get_current_con.return_value = 1
+        self.profile._baizhi_support_step(char)
+        self.assertTrue(self.profile.ready)
+        self.task.mouse_down.assert_not_called()
+        self.profile.prepare_handoff(char)
 
     def test_sanhua_skill_lib_heavy_order(self):
         self.party(LINGYANG_PROFILE)
