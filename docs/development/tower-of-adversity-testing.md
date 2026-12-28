@@ -352,3 +352,53 @@ For calibration, compare logs with the duo baseline and record the healer
 and weapon rank, whether each Intro/Outro activated, and completion time.
 Actual game timing and floor-4 performance remain unverified. The existing
 Augusta and Carlotta/Mornye profiles are unchanged.
+
+
+## Expanded team profiles and interrupted-rotation recovery
+
+The dropdown now includes the existing Augusta, Lingyang/Sanhua and
+Carlotta/Zhezhi/Mornye presets, plus these experimental cores. Each core
+accepts exactly the named two members, or those two plus any one of Baizhi,
+Verina and Shorekeeper (the support goes first). Party slot order does not
+matter; the opener slot is selected and verified before starting.
+
+| Profile | Planned order without optional healer | Calibration target |
+| --- | --- | --- |
+| Carlotta / Zhezhi | Zhezhi → Carlotta | Reuse existing Zhezhi and Carlotta state gates; no Mornye requirement |
+| Cartethyia / Aero Rover | Aero Rover → Cartethyia | Verified Aero form and Forte consumption, sword-shadow setup and transformed final Liberation |
+| Yangyang: Xuanling / Chisa | Chisa → Xuanling | Forte finisher, Havoc support handoff, two requested stance/Heavy windows with Liberation |
+
+The guides inform action priorities, not fixed claims of hit confirmation:
+[Prydwen Cartethyia](https://www.prydwen.gg/wuthering-waves/characters/cartethyia),
+[Aero Rover](https://www.prydwen.gg/wuthering-waves/characters/rover-aero),
+[Chisa](https://www.prydwen.gg/wuthering-waves/characters/chisa) and
+[Yangyang: Xuanling](https://www.prydwen.gg/wuthering-waves/characters/yangyang-xuanling).
+Xuanling's stance/Plume milestones are input requests only; the current
+recognizer does not independently confirm those resources. A non-Aero Rover
+is not accepted. Off-field unknown forms must be verified on active entry.
+An optional healer is for flexible testing, not a claim of best-in-slot DPS.
+
+**Recover Interrupted Rotations** is enabled by default. When a guided or
+Augusta field raises RotationIncomplete, reacquire a fresh positive Tower
+timer, verify the same party/active slot, keep the existing progress markers,
+and attempt a bounded field recovery. If a switch really occurred, resume
+the observed new active character instead of replaying the previous field.
+A guided finishing move that cannot be verified can be handed off in the
+planned order only after full Concerto is observed and no known burst is
+protected; the log explicitly describes this as degraded. If even that
+fails, the final fallback uses the existing generic combat routines for
+the remainder of this attempt, not a new opener or fight. The fallback
+does not promise planned buff timing or protected burst completion.
+Its inputs require continued fresh timer and party checks. No automatic
+retry is implied by recovery. Confirmed results, defeat, zero timer,
+actual arena loss, uncertain active slot/party, invalid Rover form, and
+the hard attempt deadline still stop inputs. A terminal shared combat
+exception is not overridden. Disable the setting to retain strict
+stop-on-incomplete behavior.
+
+For live tests, start at maximum retries 0, standard resolution, and
+send the logs for the new team's complete attempt. Look for
+`Tower recovery:` to identify where a combo was resumed or degraded.
+No new general-purpose dodge/parry detector is implemented in this change.
+Offline checks cover action sequencing and recovery gates, not real-time
+animation timings, signature equipment, live damage or clear scores.

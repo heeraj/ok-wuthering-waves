@@ -11,15 +11,24 @@ GENERIC_PROFILE = 'Generic Auto Combat'
 AUGUSTA_PROFILE = 'Augusta / Iuno / Shorekeeper'
 LINGYANG_PROFILE = 'Lingyang / Sanhua'
 CARLOTTA_PROFILE = 'Carlotta / Zhezhi / Mornye'
-PROFILE_OPTIONS = (LEGACY_PROFILE, GENERIC_PROFILE, AUGUSTA_PROFILE, LINGYANG_PROFILE, CARLOTTA_PROFILE)
+CARLOTTA_CORE_PROFILE = 'Carlotta / Zhezhi'
+CARTETHYIA_PROFILE = 'Cartethyia / Aero Rover'
+XUANLING_PROFILE = 'Yangyang: Xuanling / Chisa'
+RECOVERY_SETTING = 'Recover Interrupted Rotations'
+PROFILE_OPTIONS = (LEGACY_PROFILE, GENERIC_PROFILE, AUGUSTA_PROFILE, LINGYANG_PROFILE,
+                   CARLOTTA_PROFILE, CARLOTTA_CORE_PROFILE, CARTETHYIA_PROFILE, XUANLING_PROFILE)
 GUIDED_ORDERS = {
     LINGYANG_PROFILE: ('Sanhua', 'Lingyang'),
     CARLOTTA_PROFILE: ('Mornye', 'Zhezhi', 'Carlotta'),
+    CARLOTTA_CORE_PROFILE: ('Zhezhi', 'Carlotta'),
+    CARTETHYIA_PROFILE: ('Rover', 'Cartethyia'),
+    XUANLING_PROFILE: ('Chisa', 'YangYangSp'),
 }
 GUIDED_OPENERS = {LINGYANG_PROFILE: 'Sanhua', CARLOTTA_PROFILE: 'Carlotta'}
 UNIVERSAL_SUPPORTS = frozenset(('Baizhi', 'Verina', 'ShoreKeeper'))
 # Additional two-resonator cores can opt into the same support policies.
-OPTIONAL_SUPPORT_CORES = frozenset((LINGYANG_PROFILE,))
+OPTIONAL_SUPPORT_CORES = frozenset((LINGYANG_PROFILE, CARLOTTA_CORE_PROFILE,
+                                    CARTETHYIA_PROFILE, XUANLING_PROFILE))
 
 
 
@@ -43,6 +52,13 @@ def guided_order(profile, chars):
     indices = {getattr(c, 'index', None) for c in chars}
     if len(names) != len(chars) or indices != set(range(len(chars))):
         return None
+    # Rover identity is shared between elements; disallow a known wrong form.
+    # An off-field unknown form is verified on its first active field entry.
+    if profile == CARTETHYIA_PROFILE:
+        rover = next((c for c in chars if c.name == 'Rover'), None)
+        form = getattr(rover, 'display_name', None)
+        if isinstance(form, str) and form not in ('Rover', 'Rover: Aero'):
+            return None
     if names == set(core):
         return core
     if profile in OPTIONAL_SUPPORT_CORES and len(chars) == len(core) + 1 and set(core) <= names:
@@ -69,6 +85,7 @@ class GuidedTeamRotation:
     MAX_STEPS = 36
     MAX_FIELD_SECONDS = 38
     MAX_STALLED_STEPS = 10
+    RECOVERY_STEPS = 12
 
     def __init__(self, task, profile):
         order = guided_order(profile, task.chars)
@@ -113,6 +130,9 @@ class GuidedTeamRotation:
             self.task.next_frame()
             self._guard(char)
             con = self.task.get_current_con()
+        if char.name == 'Rover' and self.profile == CARTETHYIA_PROFILE:
+            if getattr(char, 'display_name', None) != 'Rover: Aero':
+                raise RotationIncomplete('Aero Rover elemental form not verified')
         char.current_con = con
         return con
 
@@ -184,6 +204,13 @@ class GuidedTeamRotation:
         self.lingyang_last_r = None
         self.lingyang_recovery_handoff = False
         self.ready = False
+        self.recovery_handoff = False
+        self.cart_transformed = False
+        self.cart_final_requested = False
+        self.cart_final_seen = False
+        self.xuanling_stance_steps = 0
+        self.xuanling_heavy_steps = 0
+        self.rover_forte_seen = False
         self.echo_requested = False
         self.support_built = False
         self.support_basic_time = 0.0
@@ -583,6 +610,196 @@ class GuidedTeamRotation:
         if not self.ready or self._con(char) != 1:
             self._basic(char, .65)
 
+    def _chisa_step(self, char):
+        # Build the chainsaw/scissors sequence, then use the actual Forte
+        # indicator before requesting the native enhanced-skill finisher.
+        if not self.skill_requested:
+            self._basic(char, 1.2)
+            self.skill_requested = self._skill(char)
+            return
+        if not self.followup:
+            self._basic(char, 1.4)
+            self.followup = True
+        if not self.lib_count:
+            self._lib(char)
+        if char.is_forte_full():
+            self._guard(char)
+            requested = char.perform_forte()
+            self._guard(char)
+            self.forte_seen = bool(requested and not char.is_forte_full()) or self.forte_seen
+            self.task.log_info(f'Tower guided: Chisa enhanced Forte marker cleared={self.forte_seen}')
+        if not self.forte_seen:
+            if not self._skill(char):
+                self._basic(char, 1.0)
+        self.ready = bool(self.forte_seen and self.lib_count)
+        if self._con(char) != 1:
+            self._basic(char, .7)
+
+    def _xuanling_step(self, char):
+        # Guide's non-quickswap loop: Azure chain -> stance switch ->
+        # Feather heavy/follow-up chain -> R -> return stance -> heavy.
+        # Current recognizer lacks a stance/Plume template: each marker is
+        # an input milestone only, and full Concerto still gates handoff.
+        if not self.echo_requested:
+            self.echo_requested = bool(char.click_echo(time_out=0))
+        if self.xuanling_stance_steps == 0:
+            self._basic(char, 1.65)
+            if self._skill(char, .8):
+                self.xuanling_stance_steps = 1
+            return
+        if self.xuanling_heavy_steps == 0:
+            self._hold(char, 1.1)
+            self._basic(char, 1.8)
+            self.xuanling_heavy_steps = 1
+            return
+        if not self.lib_count:
+            if not self._lib(char):
+                self._basic(char, .9)
+            return
+        if self.xuanling_stance_steps == 1:
+            if self._skill(char, .8):
+                self.xuanling_stance_steps = 2
+            else:
+                self._basic(char, .9)
+            return
+        if self.xuanling_heavy_steps == 1:
+            self._hold(char, 1.25)
+            self.xuanling_heavy_steps = 2
+            self.task.log_info('Tower guided: Xuanling two stance/Heavy sequences requested (Plumes unverified)')
+        self.ready = True
+        if self._con(char) != 1:
+            self._basic(char, .7)
+
+    def _rover_step(self, char):
+        # First active Concerto read identifies the elemental ring.
+        self._con(char)
+        if getattr(char, 'display_name', None) != 'Rover: Aero':
+            raise RotationIncomplete('Aero Rover elemental form not verified')
+        if not self.lib_count:
+            self._lib(char)
+        if char.is_forte_full():
+            self._guard(char)
+            char.send_resonance_key()
+            char.sleep(.7)
+            self._guard(char)
+            self.rover_forte_seen = self.rover_forte_seen or not char.is_forte_full()
+            self.task.log_info(f'Tower guided: Aero Rover Forte consumed={self.rover_forte_seen}')
+            self._basic(char, .9)
+        elif not self._skill(char):
+            self._basic(char, 1.0)
+        else:
+            self.skill_requested = True
+            self._basic(char, 1.3)
+        self.ready = bool(self.rover_forte_seen and self.lib_count)
+
+    def _cartethyia_step(self, char):
+        self._guard(char)
+        small = bool(char.is_small())
+        if self.cart_final_requested and small:
+            self.cart_final_seen = True
+            self.ready = True
+            if self._con(char) != 1:
+                self._skill(char)
+                self._basic(char, .8)
+            return
+        if small:
+            buffs = char.get_sword_buffs()
+            if not buffs.get('sword2'):
+                self._basic(char, 1.2)
+            elif not buffs.get('sword3'):
+                if not self._skill(char):
+                    self._basic(char, .7)
+            elif not buffs.get('sword1'):
+                self._hold(char, .9)
+            else:
+                # Collect all three sword shadows before entering Fleurdelys.
+                char.try_mid_air_attack()
+                self._guard(char)
+                self._lib(char)
+            return
+        self.cart_transformed = True
+        if char.is_lib_big_available():
+            if self._lib(char):
+                self.cart_final_requested = True
+            return
+        # Alternate short attack chains with single skill requests; do not
+        # switch away during the transformed damage phase.
+        self._basic(char, 1.2)
+        self._guard(char)
+        if char.resonance_available():
+            char.send_resonance_key()
+            char.sleep(.55)
+            self._guard(char)
+
+    def _actions(self):
+        return {'Sanhua': self._sanhua_step, 'Lingyang': self._lingyang_step,
+                'Mornye': self._mornye_step, 'Zhezhi': self._zhezhi_step,
+                'Carlotta': self._carlotta_step, 'ShoreKeeper': self._shorekeeper_support_step,
+                'Verina': self._verina_support_step, 'Baizhi': self._baizhi_support_step,
+                'Chisa': self._chisa_step, 'YangYangSp': self._xuanling_step,
+                'Rover': self._rover_step, 'Cartethyia': self._cartethyia_step}
+
+    def _progress_marker(self):
+        return (self.lib_count, self.skill_requested, self.heavy_requested,
+                self.forte_seen, self.followup, self.blue_seen,
+                self.lion_steps, self.support_built, self.support_forte_attempted,
+                self.carlotta_burst_requests, self.carlotta_burst_finished,
+                self.cart_transformed, self.cart_final_requested, self.cart_final_seen,
+                self.xuanling_stance_steps, self.xuanling_heavy_steps, self.rover_forte_seen)
+
+    def _protected_burst(self, char):
+        if char.name == 'Carlotta':
+            return bool(self.lib_count and not self.carlotta_burst_finished
+                        and self.carlotta_burst_started is not None
+                        and time.monotonic() - self.carlotta_burst_started < 16)
+        if char.name == 'Cartethyia':
+            return self.cart_transformed and not self.cart_final_seen and not char.is_small()
+        if char.name == 'Lingyang':
+            return self.lion_started is not None and time.monotonic() - self.lion_started < self.lion_duration
+        return False
+
+    def recover(self, char):
+        """Retry the current field's observed progress, never replay the opener.
+
+        An exhausted combo can hand off in the intended order only if full
+        Concerto is observed and no known active burst would be interrupted.
+        This is explicitly degraded, not evidence of an optimized rotation.
+        """
+        self._guard(char)
+        if self.actor is not char or self.opener_pending:
+            return False
+        action = self._actions().get(char.name)
+        if action is None:
+            return False
+        self.task.log_info(f'Tower recovery: resume {char.name}, progress={self._progress_marker()}')
+        if self.task.config.get('Auto Target', True):
+            self.task.target_enemy(time_out=1)
+            self._guard(char)
+        for step in range(self.RECOVERY_STEPS):
+            con = self._con(char)
+            if self.ready and con == 1:
+                char.switch_next_char()
+                return True
+            protected = self._protected_burst(char)
+            if step >= 4 and con == 1 and not protected:
+                self.recovery_handoff = self.ready = True
+                self.task.log_info(f'Tower recovery: {char.name} full Concerto; '
+                                   'degraded handoff, finishing move unverified')
+                char.switch_next_char()
+                return True
+            try:
+                action(char)
+            except RotationIncomplete:
+                # E.g. the burst deadline already elapsed. Revalidate
+                # before any recovery attack, never ignore the HUD guard.
+                self._guard(char)
+                if self._protected_burst(char):
+                    return False
+                self._basic(char, .7)
+            self.task.log_info(f'Tower recovery: {char.name} step={step+1}, '
+                               f'concerto={con:.0%}, progress={self._progress_marker()}')
+        return False
+
     def perform(self, char):
         if guided_order(self.profile, self.task.chars) != self.order:
             raise RotationIncomplete('guided rotation: team changed')
@@ -590,12 +807,7 @@ class GuidedTeamRotation:
         if self.opener_pending:
             self._carlotta_setup(char)
             return
-        actions = {'Sanhua': self._sanhua_step, 'Lingyang': self._lingyang_step,
-                   'Mornye': self._mornye_step, 'Zhezhi': self._zhezhi_step,
-                   'Carlotta': self._carlotta_step,
-                   'ShoreKeeper': self._shorekeeper_support_step,
-                   'Verina': self._verina_support_step,
-                   'Baizhi': self._baizhi_support_step}
+        actions = self._actions()
         if char.name not in actions:
             raise RotationIncomplete('guided rotation: unexpected character')
         best = -1
@@ -607,10 +819,7 @@ class GuidedTeamRotation:
             if self.ready and con == 1:
                 char.switch_next_char()
                 return
-            marker = (self.lib_count, self.skill_requested, self.heavy_requested,
-                      self.forte_seen, self.followup, self.blue_seen,
-                      self.lion_steps, self.support_built, self.support_forte_attempted,
-                      self.carlotta_burst_requests, self.carlotta_burst_finished)
+            marker = self._progress_marker()
             if con >= best + .02 or marker != previous:
                 best = max(best, con)
                 stalls = 0
@@ -639,5 +848,6 @@ class GuidedTeamRotation:
                                f'liberation_cast={bool(self.lib_count)}, forte_attempted={self.support_forte_attempted} '
                                '(healing/buff application not visually verified)')
         self.task.log_info(f'Tower guided: {char.name} confirmed full Concerto; next={self.next_target(char, True).name}')
+
 
 

@@ -7,6 +7,7 @@ from src.task.toa_guided_rotation import (
     AUGUSTA_PROFILE, CARLOTTA_PROFILE, GENERIC_PROFILE, GUIDED_ORDERS,
     LEGACY_PROFILE, LINGYANG_PROFILE, PROFILE_OPTIONS, ROTATION_SETTING,
     GuidedTeamRotation, guided_team_matches, guided_order, guided_opener, selected_profile,
+    CARLOTTA_CORE_PROFILE, CARTETHYIA_PROFILE, XUANLING_PROFILE,
 )
 from src.task.toa_team_rotation import PROFILE_SETTING, RotationIncomplete
 
@@ -506,8 +507,138 @@ class TestToAGuidedRotation(unittest.TestCase):
         self.profile._sanhua_step.assert_called_once_with(char)
         char.switch_next_char.assert_called_once_with()
 
+    def test_new_cores_with_and_without_universal_supports(self):
+        from itertools import permutations
+        for profile in (CARLOTTA_CORE_PROFILE, CARTETHYIA_PROFILE, XUANLING_PROFILE):
+            core = GUIDED_ORDERS[profile]
+            self.assertIn(profile, PROFILE_OPTIONS)
+            for support in (None, 'Baizhi', 'Verina', 'ShoreKeeper'):
+                expected = (support, *core) if support else core
+                for party in permutations(expected):
+                    self.party(profile, party)
+                    self.assertEqual(guided_order(profile, self.task.chars), expected)
+                    self.assertEqual(guided_opener(profile, self.task.chars), expected[0])
+                    for i, name in enumerate(expected):
+                        char = self.select(name)
+                        self.assertEqual(self.profile.next_target(char, True).name,
+                                         expected[(i+1) % len(expected)])
+                        self.assertIs(self.profile.next_target(char, False), char)
+
+    def test_cartethyia_rejects_known_non_aero_rover_and_unverified_active_form(self):
+        self.party(CARTETHYIA_PROFILE)
+        rover = self.select('Rover')
+        rover.display_name = 'Rover: Havoc'
+        self.assertIsNone(guided_order(CARTETHYIA_PROFILE, self.task.chars))
+        rover.display_name = 'Rover'
+        self.assertIsNotNone(guided_order(CARTETHYIA_PROFILE, self.task.chars))
+        with self.assertRaisesRegex(RotationIncomplete, 'elemental form'):
+            self.profile._rover_step(rover)
+        rover.click_liberation.assert_not_called()
+        rover.click_resonance.assert_not_called()
+
+    def test_rover_forte_and_liberation_required_before_handoff(self):
+        self.party(CARTETHYIA_PROFILE)
+        char = self.select('Rover')
+        char.display_name = 'Rover: Aero'
+        char.is_forte_full.side_effect = (True, False)
+        self.profile._rover_step(char)
+        self.assertTrue(self.profile.rover_forte_seen)
+        self.assertTrue(self.profile.ready)
+        char.send_resonance_key.assert_called_once()
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+
+    def test_cartethyia_finisher_requires_big_r_and_return_to_small(self):
+        self.party(CARTETHYIA_PROFILE)
+        char = self.select('Cartethyia')
+        char.is_small.return_value = False
+        char.is_lib_big_available.return_value = True
+        self.profile._cartethyia_step(char)
+        self.assertTrue(self.profile.cart_transformed)
+        self.assertTrue(self.profile.cart_final_requested)
+        self.assertFalse(self.profile.ready)
+        char.is_small.return_value = True
+        self.task.get_current_con.return_value = 1
+        self.profile._cartethyia_step(char)
+        self.assertTrue(self.profile.cart_final_seen)
+        self.assertTrue(self.profile.ready)
+
+    def test_chisa_needs_forte_and_liberation(self):
+        self.party(XUANLING_PROFILE)
+        char = self.select('Chisa')
+        self.profile._chisa_step(char)
+        self.assertTrue(self.profile.skill_requested)
+        self.assertFalse(self.profile.ready)
+        char.is_forte_full.side_effect = (True, False)
+        char.perform_forte.return_value = True
+        self.profile._chisa_step(char)
+        self.assertTrue(self.profile.forte_seen)
+        self.assertTrue(self.profile.ready)
+
+    def test_xuanling_sequence_uses_two_skill_windows_then_final_heavy(self):
+        self.party(XUANLING_PROFILE)
+        char = self.select('YangYangSp')
+        for _ in range(4):
+            self.profile._xuanling_step(char)
+            self.assertFalse(self.profile.ready)
+        self.profile._xuanling_step(char)
+        self.assertTrue(self.profile.ready)
+        self.assertEqual(self.profile.xuanling_stance_steps, 2)
+        self.assertEqual(self.profile.xuanling_heavy_steps, 2)
+        char.click_liberation.assert_called_once()
+        self.assertEqual(char.click_resonance.call_count, 2)
+        with self.assertRaises(RotationIncomplete):
+            self.profile.prepare_handoff(char)
+
+    def test_recovery_preserves_field_and_finishes_from_previous_marker(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Sanhua')
+        self.profile.skill_requested = True
+        def finish(c):
+            self.assertTrue(self.profile.skill_requested)
+            self.profile.ready = True
+            self.task.get_current_con.return_value = 1
+        self.profile._sanhua_step = Mock(side_effect=finish)
+        self.assertTrue(self.profile.recover(char))
+        self.profile._sanhua_step.assert_called_once_with(char)
+        char.switch_next_char.assert_called_once()
+        self.assertFalse(self.profile.recovery_handoff)
+
+    def test_recovery_degraded_handoff_requires_full_concerto(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Sanhua')
+        self.profile._sanhua_step = Mock()
+        self.assertFalse(self.profile.recover(char))
+        char.switch_next_char.assert_not_called()
+        self.task.get_current_con.return_value = 1
+        self.assertTrue(self.profile.recover(char))
+        self.assertTrue(self.profile.recovery_handoff)
+        char.switch_next_char.assert_called_once()
+
+    def test_recovery_never_sends_input_when_hud_missing(self):
+        self.party(LINGYANG_PROFILE)
+        char = self.select('Sanhua')
+        self.task._rotation_ready.return_value = False
+        with self.assertRaises(RotationIncomplete):
+            self.profile.recover(char)
+        self.task.target_enemy.assert_not_called()
+        char.switch_next_char.assert_not_called()
+        char.click_resonance.assert_not_called()
+
+    def test_recovery_does_not_degrade_during_known_carlotta_burst(self):
+        self.party(CARLOTTA_CORE_PROFILE)
+        char = self.select('Carlotta')
+        self.profile.lib_count = 1
+        self.profile.carlotta_burst_started = time.monotonic()
+        self.task.get_current_con.return_value = 1
+        self.profile._carlotta_step = Mock()
+        self.assertFalse(self.profile.recover(char))
+        char.switch_next_char.assert_not_called()
+        self.assertFalse(self.profile.recovery_handoff)
+
 
 if __name__ == '__main__':
     unittest.main()
+
 
 

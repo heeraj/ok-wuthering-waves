@@ -12,7 +12,8 @@ from src.task.toa_results import ToAOutcome, ToAResult
 from src.task.toa_team_rotation import OPENER_SETTING, PROFILE_SETTING, RotationIncomplete
 from src.task.toa_guided_rotation import (ROTATION_SETTING, LEGACY_PROFILE, PROFILE_OPTIONS,
                                           AUGUSTA_PROFILE, GENERIC_PROFILE, LINGYANG_PROFILE,
-                                          CARLOTTA_PROFILE, GUIDED_ORDERS, GuidedTeamRotation)
+                                          CARLOTTA_PROFILE, GUIDED_ORDERS, GuidedTeamRotation,
+                                          RECOVERY_SETTING, XUANLING_PROFILE)
 
 
 class TestTowerOfAdversityTask(unittest.TestCase):
@@ -36,6 +37,7 @@ class TestTowerOfAdversityTask(unittest.TestCase):
             PROFILE_SETTING: False,
             OPENER_SETTING: False,
             ROTATION_SETTING: LEGACY_PROFILE,
+            RECOVERY_SETTING: True,
         }
         for key, value in expected.items():
             with self.subTest(key=key):
@@ -765,6 +767,71 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         self.assertIs(self.task._choose_switch_target(char, True), target)
         self.task._toa_team_rotation.next_target.assert_called_with(char, True)
 
+    def _mock_stalled_field(self):
+        self._mock_guided_party(XUANLING_PROFILE, 'Chisa')
+        self.task._rotation_ready = Mock(return_value=True)
+        self.task.config['Auto Target'] = False
+        self.task._toa_timer_expired = False
+        self.task._toa_attempt_confirmed = False
+        self.task._toa_team_rotation = GuidedTeamRotation(self.task, XUANLING_PROFILE)
+        profile = self.task._toa_team_rotation
+        profile.recover = Mock(return_value=False)
+        char = self.task.get_current_char()
+        return profile, char, self.task._party_signature()
+
+    def test_tower_recovery_retries_same_profile_before_generic(self):
+        profile, char, signature = self._mock_stalled_field()
+        profile.recover.return_value = True
+        self.task._recover_tower_rotation(profile, char, signature, RotationIncomplete('stall'))
+        profile.recover.assert_called_once_with(char)
+        self.assertIs(self.task._toa_team_rotation, profile)
+
+    def test_tower_recovery_uses_generic_only_after_guided_retry_exhausted(self):
+        profile, char, signature = self._mock_stalled_field()
+        self.task._recover_tower_rotation(profile, char, signature, RotationIncomplete('stall'))
+        profile.recover.assert_called_once_with(char)
+        self.assertIsNone(self.task._toa_team_rotation)
+
+    def test_tower_recovery_stops_on_unverified_state_or_disabled_setting(self):
+        for reason in ('timer', 'party', 'slot', 'result', 'disabled'):
+            with self.subTest(reason=reason):
+                profile, char, signature = self._mock_stalled_field()
+                self.task.config[RECOVERY_SETTING] = reason != 'disabled'
+                if reason == 'timer':
+                    self.task._toa_timer_expired = True
+                elif reason == 'party':
+                    self.task.chars[1].name = 'Sanhua'
+                elif reason == 'slot':
+                    self.task.in_team.return_value = (True, 1, 2)
+                elif reason == 'result':
+                    self.task._toa_attempt_confirmed = True
+                    self.task.recognize_challenge_result = Mock(return_value=ToAResult(ToAOutcome.SUCCESS))
+                with self.assertRaises(RotationIncomplete):
+                    self.task._recover_tower_rotation(profile, char, signature, RotationIncomplete('stall'))
+                profile.recover.assert_not_called()
+                self.assertIs(self.task._toa_team_rotation, profile)
+        self.task.config[RECOVERY_SETTING] = True
+
+    def test_tower_recovery_after_real_switch_keeps_profile(self):
+        profile, char, signature = self._mock_stalled_field()
+        target = self.task.chars[1]
+        self.task.get_current_char.return_value = target
+        self.task.in_team.return_value = (True, target.index, 2)
+        self.task._recover_tower_rotation(profile, char, signature, RotationIncomplete('Intro not confirmed'))
+        profile.recover.assert_not_called()
+        self.assertIs(self.task._toa_team_rotation, profile)
+
+    def test_tower_recovery_generic_continues_until_guard_ends_attempt(self):
+        profile, char, signature = self._mock_stalled_field()
+        profile.perform = Mock(side_effect=RotationIncomplete('stall'))
+        char.perform = Mock(side_effect=lambda: setattr(self.task, '_toa_timer_expired', True))
+        self.task._rotation_ready.side_effect = lambda **kw: not self.task._toa_timer_expired
+        TowerOfAdversityTask._run_tower_combat(self.task)
+        profile.perform.assert_called_once_with(char)
+        profile.recover.assert_called_once_with(char)
+        char.perform.assert_called_once_with()
+        self.assertIsNone(self.task._toa_team_rotation)
+
     def test_preview_incomplete_handoff_never_sends_shared_switch(self):
         self.task._toa_team_rotation = Mock()
         self.task._toa_team_rotation.prepare_handoff.side_effect = RotationIncomplete('missing Concerto')
@@ -1282,6 +1349,7 @@ class TestTowerOfAdversityTask(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
 
 

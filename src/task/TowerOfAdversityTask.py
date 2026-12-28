@@ -11,7 +11,8 @@ from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
 from src.task.toa_team_rotation import (AugustaTeamRotation, OPENER_SETTING, PROFILE_SETTING, RotationIncomplete, matching_team)
 from src.task.toa_guided_rotation import (ROTATION_SETTING, PROFILE_OPTIONS, LEGACY_PROFILE, GENERIC_PROFILE,
-                                          AUGUSTA_PROFILE, LINGYANG_PROFILE, GUIDED_ORDERS,
+                                          AUGUSTA_PROFILE, LINGYANG_PROFILE, GUIDED_ORDERS, OPTIONAL_SUPPORT_CORES,
+                                          RECOVERY_SETTING, CARTETHYIA_PROFILE,
                                           GuidedTeamRotation, guided_team_matches, guided_order, guided_opener, selected_profile)
 from src.task.toa_results import (CONFIRM_SCORE_TEXT, CONFIRM_TEXT, FAILURE_TEXT, OVERWRITE_TEXT,
                                   RECHALLENGE_TEXT, RETURN_TEXT, SAME_TEAM_TEXT, SUCCESS_TEXT,
@@ -101,6 +102,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             PROFILE_SETTING: False,
             OPENER_SETTING: False,
             ROTATION_SETTING: LEGACY_PROFILE,
+            RECOVERY_SETTING: True,
         })
         self.config_type[ROTATION_SETTING] = {'type': 'drop_down', 'options': list(PROFILE_OPTIONS)}
         self.config_description.update({
@@ -112,7 +114,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             'Retry Failed Challenges': 'Retry defeats and challenge timeouts within the retry limit.',
             'Stop When Target Stars Are Achieved': 'Stop after achieving the selected star target. If disabled, verified target clears can be retried within the limit.',
             'Retry Successful Clears Below Target Stars': 'Retry a successful clear below the target; otherwise stop and report it.',
-            ROTATION_SETTING: 'Choose a matching party rotation, or Existing settings to preserve the old Augusta toggle. Lingyang / Sanhua also detects Baizhi, Verina or Shorekeeper as a third member; no silent fallback.',
+            ROTATION_SETTING: 'Choose a matching party rotation. Two-character cores accept Baizhi, Verina or Shorekeeper. Existing settings preserves the old Augusta toggle.',
+            RECOVERY_SETTING: 'Resume a stalled guided combo using observed progress; if recovery cannot finish, continue with generic Auto Combat only while the same party and active challenge are verified. Degraded rotations are logged.',
             PROFILE_SETTING: 'Experimental full-Concerto handoff for Augusta / Iuno (Stonard) / Shorekeeper (Variation). Start with Shorekeeper unless Augusta First Opener is enabled. Stops if required HUD evidence is missing.',
             OPENER_SETTING: 'Optional Augusta-first skill setup for the team preview only. Select Augusta in the arena; waits before F, then uses one skill and switches to Shorekeeper. Passive not verified.',
         })
@@ -381,22 +384,102 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 waited = True
         return False
 
+    def _party_signature(self):
+        return tuple((getattr(char, 'index', None), getattr(char, 'name', None))
+                     for char in self.chars)
+
+    def _recovery_current(self, signature, profile):
+        """Read-only gate; no attacks against stale timer or unknown party."""
+        if self._toa_timer_expired or not self._rotation_ready(guided_wait=True):
+            return None
+        if self._toa_attempt_confirmed and self.recognize_challenge_result().outcome != ToAOutcome.UNKNOWN:
+            return None
+        if self._party_signature() != signature:
+            return None
+        if isinstance(profile, GuidedTeamRotation):
+            if guided_order(profile.profile, self.chars) != profile.order:
+                return None
+        elif isinstance(profile, AugustaTeamRotation) and not matching_team(self.chars):
+            return None
+        in_team, index, count = self.in_team()
+        current = self.get_current_char()
+        if (not in_team or current is None or count != len(signature)
+                or index != current.index or not any(current is c for c in self.chars)):
+            return None
+        if isinstance(profile, GuidedTeamRotation) and profile.profile == CARTETHYIA_PROFILE and current.name == 'Rover':
+            self.get_current_con()  # identifies the current elemental ring
+            if current.display_name != 'Rover: Aero':
+                return None
+        return current
+
+    def _recover_tower_rotation(self, profile, interrupted, signature, error):
+        if not self.config.get(RECOVERY_SETTING, True):
+            raise error
+        current = self._recovery_current(signature, profile)
+        if current is None:
+            raise error
+        self.log_info(f'Tower recovery: interrupted at {interrupted.name}: {error}; '
+                      f'confirmed active={current.name}')
+        # A failed verification after a real switch must not replay the old
+        # actor. The actual active character starts its own field normally.
+        if current is not interrupted and not getattr(profile, 'opener_pending', False):
+            self.log_info('Tower recovery: actual switch observed; resume current field (Intro unverified)')
+            return
+        try:
+            if isinstance(profile, GuidedTeamRotation):
+                if profile.recover(current):
+                    return
+            elif isinstance(profile, AugustaTeamRotation) and profile.actor is current and not profile.opener_pending:
+                # The original handoff uses its live Majesty, Forte and
+                # Concerto recovery gates; do not reset the current field.
+                self.log_info(f'Tower recovery: resume {current.name} existing handoff checks')
+                if self.config.get('Auto Target', True):
+                    self.target_enemy(time_out=1)
+                if self._recovery_current(signature, profile) is not current:
+                    raise error
+                current.switch_next_char()
+                return
+        except RotationIncomplete as recovery_error:
+            self.log_info(f'Tower recovery: guided retry incomplete: {recovery_error}')
+        current = self._recovery_current(signature, profile)
+        if current is None:
+            raise error
+        # Last resort: existing character routines, not a blind early Intro.
+        # Once degraded, do not alternate between profiles or restart the
+        # opener. Keep the original attempt timer and result handling.
+        self._toa_team_rotation = None
+        self.log_info('Tower recovery: using Generic Auto Combat for remainder of this attempt; '
+                      'planned buff/rotation completion unverified.', notify=True)
+
     def _run_tower_combat(self):
-        # Reuse the same character perform()/switch logic as AutoCombatTask.
-        # Avoid combat_once's generic post-combat healer switch, revive and
-        # world wait. Result recognition runs after combat has stopped.
-        while self._rotation_ready():
+        # A recovered guided fight retains its initial deadline. Read-only
+        # HUD recovery is also available between field entries.
+        fallback_profile = None
+        fallback_signature = None
+        while self._rotation_ready(guided_wait=self._toa_team_rotation is not None or fallback_profile is not None):
+            if fallback_profile is not None and self._recovery_current(fallback_signature, fallback_profile) is None:
+                break
             if self.config.get('Auto Target', True):
                 self.target_enemy(time_out=1)
-                if not self._rotation_ready():
+                if not self._rotation_ready(guided_wait=self._toa_team_rotation is not None or fallback_profile is not None):
                     break
             current = self.get_current_char()
             if current is None:
                 self.log_info('Tower combat stopped: active character unavailable.', notify=True)
                 break
-            if self._toa_team_rotation is not None:
-                self._toa_team_rotation.perform(current)
+            profile = self._toa_team_rotation
+            if profile is not None:
+                signature = self._party_signature()
+                try:
+                    profile.perform(current)
+                except RotationIncomplete as exc:
+                    self._recover_tower_rotation(profile, current, signature, exc)
+                    if self._toa_team_rotation is None:
+                        fallback_profile, fallback_signature = profile, signature
             else:
+                if fallback_profile is not None:
+                    if self._recovery_current(fallback_signature, fallback_profile) is not current:
+                        break
                 current.perform()
 
     def _choose_switch_target(self, current_char, has_intro, target_low_con=False):
@@ -623,7 +706,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         self._toa_last_timer_seen = 0
         self.reset_combat_state('Tower assisted attempt ended')
 
-    def _select_lingyang_opener(self, order, opener_name):
+    def _select_guided_opener(self, order, opener_name, choice=LINGYANG_PROFILE):
         """Select the known team starter in a verified, pre-challenge arena.
 
         One party-slot key only. Re-detect the roster and confirm the arena
@@ -648,7 +731,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
 
         if not self.wait_until(observe, time_out=3, raise_if_not_found=False):
             return False
-        if not self.load_chars() or guided_order(LINGYANG_PROFILE, self.chars) != order:
+        if not self.load_chars() or guided_order(choice, self.chars) != order:
             return False
         active = self.get_current_char()
         if active is None or active.name != opener_name or active.index != target.index:
@@ -682,7 +765,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                     self.log_info(f'Tower rotation requires {choice} and Use Liberation; stopped before starting.', notify=True)
                     return ToAResult()
                 if self.get_current_char().name != opener_name:
-                    if choice != LINGYANG_PROFILE or not self._select_lingyang_opener(planned_order, opener_name):
+                    if choice not in OPTIONAL_SUPPORT_CORES or not self._select_guided_opener(planned_order, opener_name, choice):
                         self.log_info(f'Tower guided: select {opener_name} as active before starting.', notify=True)
                         return ToAResult()
             if preview:
@@ -813,6 +896,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             self._toa_attempt_confirmed = False
             self._toa_timer_expired = False
             self.use_liberation = previous_liberation
+
 
 
 
