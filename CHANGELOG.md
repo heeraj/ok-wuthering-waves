@@ -1,5 +1,7 @@
 # Changelog
 
+> **Community endgame preview:** see the [development branch changelog](docs/development/endgame-changelog.md) and [live rotation tracker](docs/development/endgame-rotation-tracker.md). The upstream release history below is unchanged.
+
 Release history starts at v3.0.0.
 
 ## v4.0.2 (2026-12-27)

@@ -30,6 +30,54 @@
 
 ---
 
+## Endgame development preview — community fork
+
+This branch extends the existing OK-WW combat engine with optional, team-aware
+endgame rotations. It is a separate **experimental Windows preview**, not an
+official OK-WW release, and retains the original generic combat mode for
+ordinary fights. Read the upstream disclaimer below before using it.
+
+**Last development summary:** 2026-12-29 · [Full change history](docs/development/endgame-changelog.md) · [Live test tracker / roadmap](docs/development/endgame-rotation-tracker.md)
+
+### Current features
+
+| Feature | Status / purpose |
+| --- | --- |
+| Tower of Adversity (Assisted) | Manual floor/team entry, start detection, verified results, conservative retries, and manual score confirmation. |
+| Generic / Guided / Adaptive rotation modes | Native combat, selected team-specific scripts, or adaptive roster matching with planned handoffs and bounded recovery. |
+| Character and support profiles | Dedicated Augusta/Iuno/Shorekeeper, Carlotta/Zhezhi, Lingyang/Sanhua, Cartethyia/Aero Rover and Xuanling/Chisa profiles; other registered parties use a universal planner. Eligible two-character cores can use Baizhi, Verina, Shorekeeper or Buling. |
+| Shared endgame scope | Manual-entry adaptive combat for Tower, Whimpering Wastes, Endstate Matrix, Tactical Hologram and Fantasies of the Thousand Gateways. Bounded read-only waits between waves/rooms; further live validation required. |
+| Bosses and world combat | Optional adaptive scope for recognized bosses/instances or all detected fights; turn off for original fast combat. Optional integration with supported on-demand tasks using the shared combat engine. |
+| Endstate Matrix presets | 12 primary recommendations and 3 alternatives, including circuit and boss advice. Actual party recognition takes priority over the selected preset. |
+| Manual defense assist | User controls dodge/parry; supported foreground inputs can be logged as attempts, not proof of successful defense. |
+| Buff-aware handoffs | Explicitly configured regular/Phantom Impermanence Heron slots reserve Echo for the planned full-Concerto Outro. Nightmare Heron is not treated as regular Heron. |
+| Phrolova / Roccia / Cantarella | Maestro switch-only recovery, intended handoff order, and teammate skill/Echo checkpoints. Initial live improvement reported; finer calibration remains open. |
+
+### Install and test
+
+1. Download the [development branch ZIP](https://github.com/heeraj/ok-wuthering-waves/archive/refs/heads/feature/tower-of-adversity.zip) and extract it to a **separate folder** (keep the original OK-Manager installation intact).
+2. Use Windows Python 3.12 and run [`Start_Tower_Preview.cmd`](Start_Tower_Preview.cmd). The launcher checks the registered Tower tests before opening the preview. Use `Start_Tower_Preview.cmd --check` for its offline checks only; do not bypass failures.
+3. **Tower-specific testing:** choose the floor and party in the game, approach its start prompt, disable the unrelated Auto Combat trigger, select Tower of Adversity (Assisted), choose Adaptive Team Rotation or a guided profile, then Run task. Use zero retries for initial tests.
+4. **Other endgame battles:** in Tasks → Triggers → Auto Combat, enable the trigger, select `Endgame challenge (manual entry)`, equip the team, and manually enter/start the stage. For Matrix, choose the relevant preset/circuit yourself. Start OK-WW; do not also run the Tower task. Restore the desired world scope afterward.
+
+### Development documentation
+
+- [Fork changelog](docs/development/endgame-changelog.md) — feature milestones, commit references and limitations.
+- [Rotation test tracker and roadmap](docs/development/endgame-rotation-tracker.md) — reported results, known issues, priorities and a reusable test template.
+- [Tower installation and testing guide](docs/development/tower-of-adversity-testing.md) — detailed validation, recovery and supported profiles.
+- [Matrix preset guide](docs/development/endstate-matrix-presets.md) — recommended teams, circuits, matchups and rotation checkpoints; recommendations are cycle-dependent.
+- [Advanced rotation research](docs/development/advanced-rotation-research.md) — Cartethyia, Jiyan, Jinhsi and equipment-dependent Echo timing.
+- [Phrolova recovery investigation](docs/development/phrolova-maestro-recovery.md) — earlier Maestro regression and rationale; see the changelog for the later switch-only update.
+
+**Current limitations:** manual stage navigation, team assignment, equipment changes,
+buff/circuit selection and rewards; incomplete detection of some Forte, Intro,
+buff and animation states; bounded degraded recovery or manual handoff may be
+needed when game state is unclear. Not every supported team has an optimized or
+live-validated rotation. Automation carries account risk; see the original
+disclaimer. Please share only sanitized logs or aggregate test results when reporting issues.
+
+---
+
 ## ⚠️ 免责声明
 
 本软件为外部辅助工具，旨在自动化《鸣潮》的部分游戏流程。它完全通过模拟常规用户界面与游戏交互，遵循相关法律法规。本项目旨在简化用户的重复性操作，不会破坏游戏平衡或提供不公平优势，也绝不会修改任何游戏文件或数据。
