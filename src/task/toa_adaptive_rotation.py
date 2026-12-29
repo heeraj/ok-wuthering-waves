@@ -52,6 +52,7 @@ class AdaptiveTeamRotation(GuidedTeamRotation):
 
     def __init__(self, task, profile):
         super().__init__(task, profile)
+        self.strict_order = False
         self.native_running = False
         self.native_actor = None
         self.native_deadline = 0
@@ -193,6 +194,7 @@ class AdaptiveTeamRotation(GuidedTeamRotation):
     def perform(self, char):
         self.native_actor = None
         if (self.opener_pending or char.name not in self.NATIVE_ACTORS
+                or (self.strict_order and char.name in ('Carlotta', 'Zhezhi'))
                 or (char.name == 'Chisa' and char.is_dps_config())):
             self.task.log_info(f'Tower adaptive: {char.name} calibrated guided routine')
             return super().perform(char)
@@ -227,6 +229,40 @@ class AdaptiveTeamRotation(GuidedTeamRotation):
             self.task.target_enemy(time_out=1)
             self._guard(char)
         return self._continue(char, self.RECOVERY_STEPS, recovery=True)
+
+    def guarded_recovery_step(self, char):
+        """Last-resort paced same-field action, never native free switching."""
+        self._guard(char)
+        if self.actor is not char:
+            raise RotationIncomplete('guarded recovery: field not initialized')
+        protected = self._protected_burst(char)
+        if not protected and self._con(char) == 1:
+            self.ready = self.recovery_handoff = True
+            target = self.next_target(char, True)
+            if (target is not char and
+                    target.get_switch_priority(current_char=char, has_intro=True, target_low_con=False) > 0):
+                self.task.log_info(f'Adaptive combat: {char.name} guarded full-Concerto handoff; combo unverified')
+                char.switch_next_char()
+                return
+        action = self._actions().get(char.name)
+        if action is not None:
+            before = self._progress_marker()
+            try:
+                action(char)
+            except RotationIncomplete:
+                self._guard(char)
+                if self._protected_burst(char):
+                    # A genuine cooldown may return only after a cinematic.
+                    # Keep checking it instead of replaying the entire burst.
+                    char.sleep(.25, check_combat=False)
+                    return
+            if before != self._progress_marker():
+                return
+        if self._protected_burst(char):
+            char.sleep(.25, check_combat=False)
+        else:
+            self._basic(char, .8)
+            self.skill_requested |= self._skill(char)
 
     def prepare_handoff(self, char):
         self._guard(char)

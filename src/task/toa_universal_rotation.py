@@ -57,6 +57,13 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
             return current
         i = self.order.index(current.name)
         names = self.order[i+1:] + self.order[:i]
+        if self.strict_order:
+            candidate = next(c for c in self.task.chars if c.name == names[0])
+            if (candidate.get_switch_priority(current_char=current, has_intro=True,
+                                              target_low_con=False) <= 0
+                    or candidate.healer_full_con_switch_locked()):
+                return current
+            return candidate
         candidates = []
         locked = []
         for name in names:
@@ -253,7 +260,27 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         if self.task.config.get('Auto Target', True):
             self.task.target_enemy(time_out=1)
             self._guard(char)
-        return self._run_general(char, self.RECOVERY_NATIVE_PASSES, self._field_end, recovery=True)
+        deadline = self._field_end
+        if self.strict_order:
+            deadline = max(deadline, time.monotonic() + 8)
+        return self._run_general(char, self.RECOVERY_NATIVE_PASSES, deadline, recovery=True)
+
+    def guarded_recovery_step(self, char):
+        if self._general_actor is not char:
+            return super().guarded_recovery_step(char)
+        self._guard(char)
+        if (char.name == 'Rover' and getattr(char, 'display_name', None) not in
+                ('Rover: Spectro', 'Rover: Havoc', 'Rover: Aero', 'Rover: Electro')):
+            char.sleep(.25, check_combat=False)
+            return
+        if self._protected_burst(char) or (char.name == 'Lily' and char.in_slumberland()):
+            # Continue with the kit's own native checkpoints on the next
+            # recovery slice rather than sending unrelated raw attacks.
+            char.sleep(.25, check_combat=False)
+            return
+        if self._general_handoff(char, degraded=True):
+            return
+        self._basic(char, .8)
 
     def protected_for_fallback(self, char):
         self._guard(char)

@@ -158,6 +158,10 @@ class AdaptiveCombatSession:
         self.scope = scope
         self.signature = plan_party(task.chars).signature
         self.degraded = False
+        self.strict_order = scope == SCOPE_ENDGAME
+        self.recovering_actor = None
+        if self.strict_order and isinstance(profile, AdaptiveTeamRotation):
+            profile.strict_order = True
         self.target = None
         self.source = None
         self.monitor = None
@@ -233,6 +237,27 @@ class AdaptiveCombatSession:
                 return bool(self.task.find_feature('iuno_heavy', box='box_extra_action', threshold=.6))
         return False
 
+    def resume_interrupted_field(self, previous):
+        """Only reuse observed field state after a short HUD gap, same roster and slot.
+        Never carry a checkpoint across a changed party or a manual switch.
+        """
+        if not self.strict_order or not previous.strict_order or self.signature != previous.signature:
+            return False
+        profile = previous.profile
+        if (not isinstance(profile, AdaptiveTeamRotation)
+                or type(profile) is not type(self.profile)
+                or profile.order != self.profile.order or previous.degraded):
+            return False
+        char = self.current()
+        if char is None or profile.actor is not char or profile.native_running:
+            return False
+        # A new native pass may have been interrupted before its observations
+        # were merged. Recover from current HUD instead of inventing milestones.
+        self.profile = profile
+        self.recovering_actor = char
+        self.task.log_info(f'Adaptive combat: HUD recovered; resuming {char.name} checkpoint, no new field opener')
+        return True
+
     def perform(self):
         char = self.current()
         if char is None:
@@ -240,8 +265,17 @@ class AdaptiveCombatSession:
         if self.degraded:
             char.perform()
             return
+        if self.recovering_actor is not char:
+            self.recovering_actor = None
         try:
-            self.profile.perform(char)
+            if self.strict_order and self.recovering_actor is char:
+                if isinstance(self.profile, AdaptiveTeamRotation):
+                    if not self.profile.recover(char):
+                        self.profile.guarded_recovery_step(char)
+                else:
+                    char.switch_next_char()  # Augusta's bounded kit-specific recovery
+            else:
+                self.profile.perform(char)
         except RotationIncomplete as error:
             current = self.current()
             if current is None:
@@ -265,6 +299,23 @@ class AdaptiveCombatSession:
             if current is None:
                 raise error
             if current is not char:
+                return
+            if self.strict_order:
+                # Preserve the current field checkpoint. Recovery remains
+                # under the same recipient, resource and protected-phase gates.
+                self.recovering_actor = char
+                self.task.log_info(f'Adaptive combat: {char.name} guarded recovery; keeping planned order')
+                if isinstance(self.profile, AdaptiveTeamRotation):
+                    try:
+                        self.profile.guarded_recovery_step(char)
+                    except RotationIncomplete:
+                        if self.current() is not char:
+                            raise
+                        char.sleep(.25, check_combat=False)
+                else:
+                    # Dedicated Augusta's next iteration resumes its own
+                    # prepare_handoff rather than restarting the native turn.
+                    char.sleep(.25, check_combat=False)
                 return
             if self.protected(current):
                 raise RotationIncomplete(f'{current.name}: protected phase still active; no generic swap') from error

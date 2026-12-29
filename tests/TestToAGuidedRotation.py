@@ -515,6 +515,30 @@ class TestToAGuidedRotation(unittest.TestCase):
         self.profile._zhezhi_step(char)
         self.assertTrue(self.profile.ready)
 
+    def test_zhezhi_full_forte_with_skill_cooldown_keeps_attacking(self):
+        self.party(CARLOTTA_PROFILE)
+        char = self.select('Zhezhi')
+        self.profile.lib_count = 1
+        char.resonance_blue.return_value = False
+        char.is_forte_full.return_value = True
+        char.resonance_available.return_value = False
+        self.profile._zhezhi_step(char)
+        char.continues_normal_attack.assert_called_once_with(.75, until_con_full=False)
+        char.switch_next_char.assert_not_called()
+
+    def test_buling_strict_full_ring_can_use_available_lib_when_pair_read_missing(self):
+        self.party(CARLOTTA_CORE_PROFILE, ('Douling', 'Zhezhi', 'Carlotta'))
+        char = self.select('Douling')
+        self.profile.strict_order = True
+        self.profile.buling_build_rounds = 2
+        self.task.get_current_con.return_value = 1
+        char.gua.return_value = ''
+        self.profile._buling_support_step(char)
+        char.click_liberation.assert_called_once_with(click_f=False)
+        self.assertTrue(self.profile.ready)
+        self.assertEqual(self.profile.buling_pairs, set())
+        self.task.mouse_down.assert_not_called()
+
     def test_zhezhi_partial_blue_chain_not_ready(self):
         self.party(CARLOTTA_PROFILE)
         char = self.select('Zhezhi')

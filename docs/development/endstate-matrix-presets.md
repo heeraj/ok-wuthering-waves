@@ -293,3 +293,40 @@ References:
 - https://www.prydwen.gg/wuthering-waves/characters/augusta
 - https://www.prydwen.gg/wuthering-waves/characters/hiyuki
 - https://www.prydwen.gg/wuthering-waves/characters/zani
+
+
+## 29 December 2026 — Heron rotation recovery calibration
+
+Observed test: Carlotta / Zhezhi / Buling, 3,921 team points, Heron
+35.55% remaining. The game briefly hid the party HUD after Carlotta's ninth
+requested burst R, causing a fresh field; Zhezhi subsequently stalled on
+full Forte with E unavailable and the previous policy degraded to original
+Auto Combat (unrestricted handoffs). Manual switch inputs are not counted
+as bot-confirmed Outros.
+
+Manual-entry Endgame now retains a fixed planned recipient and keeps guarded
+recovery on the current actor. A short interrupted HUD gap (at most five
+seconds) can restore the observed field checkpoint only for the same recognized
+roster, profile and current actor object. Different actors/rosters reselect.
+Recognized Carlotta and Zhezhi use guided field steps instead of native
+quickswap interlock. Zhezhi attacks while her skill is unavailable. Carlotta
+checks actual R cooldown after the burst before any normal handoff; a late
+ambiguous cooldown uses paced attacks, not a fresh Liberation opener.
+A degraded handoff still requires two fresh full-Concerto readings and no
+protected burst; it is not verified optimal combo completion or buff uptime.
+An unsafe HUD, unknown form, deceased character or stage end can still stop
+or pause inputs. Original short-world combat and non-endgame scope are unchanged.
+
+Current Buling build supplied by user: Lv90; Variation R1 Lv90 (8 Concerto
+per eligible Skill, 20s cooldown); 213.8% ER; 22,738 HP; 1,330 ATK; 35.1% CR;
+150% CD; 5-pc Rejuvenating Glow, Phantom Fallacy of No Return main.
+Use the actual gauge, not the R5 Variation expectation. Log trigram row and
+pair types; if at full Concerto after two build rounds and R is actually
+available, request R without requiring a perfect pair-classification reading.
+Unverified trigrams are not treated as successful Harmony. Do not charge with
+an unreadable or insufficient trigram row.
+
+For the next manual-entry Heron A/B test, select Buling on field before
+engaging; expected cycle is Buling → Zhezhi → Carlotta → Buling, with full
+Concerto at each bot-controlled handoff. Manual dodge/parry remains available.
+Score, successful attacks, buffs and actual live timing require another game run.

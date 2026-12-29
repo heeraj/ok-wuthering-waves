@@ -154,8 +154,12 @@ class GuidedTeamRotation:
     def _lib(self, char):
         self._guard(char)
         if char.liberation_available() and char.click_liberation(click_f=False):
-            self._guard(char)
+            # The native helper already observed the animation's HUD return.
+            # Retain this marker if the next guard sees a transient HUD loss.
             self.lib_count += 1
+            if char.name == 'Carlotta':
+                self.carlotta_burst_started = time.monotonic()
+            self._guard(char)
             self.task.log_info(f'Tower guided: {char.name} Liberation HUD return #{self.lib_count}')
             return True
         return False
@@ -359,6 +363,12 @@ class GuidedTeamRotation:
         if self.lib_count and len(self.buling_pairs) == 2 and con == 1:
             self.ready = True
             return
+        if (getattr(self, 'strict_order', False) and not self.lib_count and con == 1
+                and self.buling_build_rounds >= 2 and char.liberation_available()):
+            if self._lib(char):
+                self.task.log_info('Buling: available Liberation used at full Concerto; pair types unverified')
+                self.ready = self.recovery_handoff = True
+                return
         if len(self.buling_pairs) == 2 and not self.lib_count:
             if self._lib(char):
                 return
@@ -373,6 +383,9 @@ class GuidedTeamRotation:
             return
 
         gua = char.gua()
+        if getattr(self, 'strict_order', False):
+            self.task.log_info(f'Buling: trigram HUD={gua or "unreadable"}, pair types={sorted(self.buling_pairs)}, '
+                               f'build rounds={self.buling_build_rounds}, concerto={con:.0%}')
         if (isinstance(gua, str) and 2 <= len(gua) <= 4
                 and set(gua) <= {'G', 'Z'}
                 and (len(gua) == 4 or self.buling_pairs or self.buling_build_rounds >= 2)):
@@ -585,6 +598,11 @@ class GuidedTeamRotation:
                     char.sleep(.38)
                     self._guard(char)
                     self.blue_casts += 1
+                else:
+                    # A highlighted chain may temporarily be unable to cast.
+                    # Give the animation time to finish instead of spinning.
+                    char.sleep(.20, check_combat=False)
+                    self._guard(char)
                 if self.blue_seen and self.blue_casts >= 3 and not char.resonance_blue():
                     self.followup = True
                     self.task.log_info(f'Tower guided: Zhezhi blue chain marker cleared; requests={self.blue_casts}')
@@ -610,6 +628,9 @@ class GuidedTeamRotation:
                     self._hold(char, .55)
                     self.heavy_requested = True
                     self.blue_seen = bool(char.resonance_blue())
+                else:
+                    # Full Forte with E on cooldown is not a reason to stop.
+                    self._basic(char, .75)
                 return
             else:
                 self._basic(char, .9)
@@ -652,13 +673,19 @@ class GuidedTeamRotation:
                 self._guard(char)
                 if self.task.get_cd('liberation') >= 3 and not char.liberation_available():
                     if not self.carlotta_burst_requests:
-                        raise RotationIncomplete('Carlotta: Liberation ended before follow-up input')
+                        if not getattr(self, 'strict_order', False):
+                            raise RotationIncomplete('Carlotta: Liberation ended before follow-up input')
+                        self.recovery_handoff = True
+                        self.task.log_info('Carlotta: cooldown confirmed, finishing inputs unverified; recover without replay')
                     self.carlotta_burst_finished = True
                     self.task.log_info(f'Tower guided: Carlotta Liberation cooldown confirmed; '
                                        f'follow-up requests={self.carlotta_burst_requests} (hits unverified)')
                     return
             if (self.carlotta_burst_requests >= 30 or
                     time.monotonic() - self.carlotta_burst_started >= 16):
+                if getattr(self, 'strict_order', False):
+                    self._basic(char, .55)
+                    return
                 raise RotationIncomplete('Carlotta: Liberation finishing cooldown not observed')
             # Avoid the generic click_liberation helper here: it can report
             # false even when a shot fires. The kit also accepts normal attack

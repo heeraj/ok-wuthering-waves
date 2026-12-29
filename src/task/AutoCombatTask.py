@@ -38,7 +38,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
             'Use Liberation': 'Do not use Liberation in Open World to Save Time',
             'Check Levitator': 'Toggle the levitator and verify if the character is floating',
             'Switch to Healer before and after Combat': 'Better Chance to Keep Character Alive (no forced healer opener in adaptive combat)',
-            SCOPE_SETTING: 'Off: original combat. Bosses and instances: full rotations for recognized bosses/non-world combat; ordinary world enemies stay fast. All combat: use the equipped team in any detected fight. Endgame challenge (manual entry): select before Tower of Adversity, Whimpering Wastes, Endstate Matrix, Tactical Hologram or Fantasies of the Thousand Gateways; adaptive for detected combat with a bounded read-only wait between waves/rooms even without a timer. Return to Bosses and instances or Off afterward. Full rotations enable Liberation during that fight. Applies on next combat entry.',
+            SCOPE_SETTING: 'Off: original combat. Bosses and instances: full rotations for recognized bosses/non-world combat; ordinary world enemies stay fast. All combat: use the equipped team in any detected fight. Endgame challenge (manual entry): select before Tower of Adversity, Whimpering Wastes, Endstate Matrix, Tactical Hologram or Fantasies of the Thousand Gateways; adaptive keeps planned full-Concerto handoffs with same-field recovery and a bounded read-only wait between waves/rooms even without a timer. Return to Bosses and instances or Off afterward. Full rotations enable Liberation during that fight. Applies on next combat entry.',
             MATRIX_SETTING: 'For Endstate Matrix only: select Endgame challenge (manual entry) above. Each preset shows recommended boss | circuit | team. Equip your team and choose the circuit manually. Auto-match uses the actual recognized roster; a mismatched choice never forces a different character. Detailed hint appears in Info/Log on combat entry. Off restores normal adaptive matching for other modes. Recommendations are for Phase I (Dec 29, 2026); verify Vigor, equipment, and Resonance Mode in game.',
             FARM_SETTING: 'Also apply the selected adaptive scope to on-demand tasks using the shared combat_once engine; off by default. Manual-entry endgame scope is Auto Combat only. Does not change Tower task settings or stage navigation.',
         }
@@ -162,6 +162,8 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
         self._adaptive_stage = stage
         combat_start = time.time()
         first_field = True
+        interrupted_session = None
+        interrupted_at = None
         try:
             while True:
                 if stage is not None and stage.ended:
@@ -189,6 +191,12 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                         if not armed:
                             self.log_info(f'Original Auto Combat selected (adaptive scope={scope}).')
                             self.switch_healer()
+                        if interrupted_session is not None:
+                            session = self._shared_rotation_session
+                            if armed and session is not None and time.monotonic() - interrupted_at <= 5:
+                                session.resume_interrupted_field(interrupted_session)
+                            interrupted_session = None
+                            interrupted_at = None
                         first_field = False
                     self._perform_combat_field()
                 except CharDeadException:
@@ -196,6 +204,9 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                     break
                 except NotInCombatException as e:
                     logger.info(f'auto_combat_task_out_of_combat {int(time.time() - combat_start)} {e}')
+                    if scope == SCOPE_ENDGAME and not self.in_team()[0]:
+                        interrupted_session = self._shared_rotation_session
+                        interrupted_at = time.monotonic()
                     self._finish_shared_rotation()
                     if self._wait_timed_stage(stage):
                         first_field = True
@@ -210,6 +221,12 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                         # Wave transitions may temporarily hide controls and
                         # reset target state. Do not mark the stage finished
                         # or act until its next enemy is established.
+                        # A short loss of the party HUD during a burst is
+                        # not necessarily a different room. Preserve the
+                        # checkpoint only if the next verified actor matches.
+                        if scope == SCOPE_ENDGAME:
+                            interrupted_session = self._shared_rotation_session
+                            interrupted_at = time.monotonic()
                         self._finish_shared_rotation()
                         self.reset_to_false('adaptive combat: checking for next wave')
                         if self._wait_timed_stage(stage):

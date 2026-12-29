@@ -238,6 +238,65 @@ class TestAdaptiveCombatSession(unittest.TestCase):
             session.perform()
         task.chars[1].perform.assert_called_once()
 
+    def test_manual_endgame_stall_keeps_profile_and_resumes_same_field(self):
+        task = task_with('Carlotta', 'Zhezhi', 'Douling', active=1)
+        profile = select_rotation(task)
+        session = AdaptiveCombatSession(task, profile, SCOPE_ENDGAME)
+        char = task.chars[1]
+        profile.actor = char
+        with patch.object(profile, 'perform', side_effect=RotationIncomplete('stalled')) as perform, \
+                patch.object(profile, 'recover', return_value=False) as recover, \
+                patch.object(profile, 'guarded_recovery_step') as guarded:
+            session.perform()
+            session.perform()
+        self.assertEqual(perform.call_count, 1)
+        self.assertEqual(recover.call_count, 2)
+        self.assertEqual(guarded.call_count, 2)
+        self.assertIs(session.active_profile, profile)
+        self.assertFalse(session.degraded)
+        char.perform.assert_not_called()
+
+    def test_short_hud_gap_resumes_carlotta_burst_without_reset(self):
+        task = task_with('Carlotta', 'Zhezhi', 'Douling')
+        previous = AdaptiveCombatSession(task, select_rotation(task), SCOPE_ENDGAME)
+        char = task.chars[0]
+        previous.profile._start_field(char, wait_intro=False)
+        previous.profile.lib_count = 1
+        previous.profile.carlotta_burst_requests = 9
+        previous.profile.carlotta_burst_started = time.monotonic()
+        resumed = AdaptiveCombatSession(task, select_rotation(task), SCOPE_ENDGAME)
+        self.assertTrue(resumed.resume_interrupted_field(previous))
+        self.assertIs(resumed.profile, previous.profile)
+        self.assertEqual(resumed.profile.carlotta_burst_requests, 9)
+        self.assertEqual(resumed.profile.lib_count, 1)
+        with patch.object(resumed.profile, 'recover', return_value=True) as recover, \
+                patch.object(resumed.profile, 'perform') as perform:
+            resumed.perform()
+        recover.assert_called_once_with(char)
+        perform.assert_not_called()
+
+    def test_hud_gap_with_manual_swap_discards_old_field(self):
+        task = task_with('Carlotta', 'Zhezhi', 'Douling')
+        previous = AdaptiveCombatSession(task, select_rotation(task), SCOPE_ENDGAME)
+        previous.profile._start_field(task.chars[0], wait_intro=False)
+        task.in_team.return_value = True, 2, 3
+        task.get_current_char.return_value = task.chars[2]
+        resumed = AdaptiveCombatSession(task, select_rotation(task), SCOPE_ENDGAME)
+        self.assertFalse(resumed.resume_interrupted_field(previous))
+        self.assertIsNone(resumed.recovering_actor)
+
+    def test_strict_universal_does_not_skip_planned_recipient(self):
+        task = task_with('Jiyan', 'Mortefi', 'Verina')
+        profile = select_rotation(task)
+        session = AdaptiveCombatSession(task, profile, SCOPE_ENDGAME)
+        current = task.chars[0]
+        name = profile.order[(profile.order.index(current.name) + 1) % len(profile.order)]
+        target = next(c for c in task.chars if c.name == name)
+        target.get_switch_priority.return_value = 0
+        self.assertIs(profile._pick_target(current), current)
+        target.get_switch_priority.return_value = 200
+        self.assertIs(profile._pick_target(current), target)
+
     def test_protected_phase_never_falls_back_blindly(self):
         task, profile, session = self.fixture()
         with patch.object(profile, 'perform', side_effect=RotationIncomplete('stalled')), \
