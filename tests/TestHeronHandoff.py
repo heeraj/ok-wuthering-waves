@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from src.task.toa_echo_policy import HERON_OFF, HeronHandoff, active_heron_policy
+from src.task.toa_echo_policy import HERON_OFF, HeronHandoff, active_heron_policy, configured_heron_policy
 
 class TestHeronHandoff(unittest.TestCase):
     def setUp(self):
@@ -52,6 +52,21 @@ class TestHeronHandoff(unittest.TestCase):
         self.task.chars[1] = replacement
         self.assertFalse(h.deferred(replacement))
         self.assertFalse(h.deferred(self.a))
+
+    def test_unconfigured_dynamic_profile_is_not_a_heron_policy(self):
+        profile = Mock()
+        self.assertIsNone(configured_heron_policy(profile))
+        self.task._toa_team_rotation = profile
+        self.assertIsNone(active_heron_policy(self.task))
+
+    def test_only_explicit_policy_is_resolved(self):
+        h = HeronHandoff(self.task, 'Slot 2')
+        profile = SimpleNamespace(heron_policy=h)
+        self.assertIs(configured_heron_policy(profile), h)
+        self.task._toa_team_rotation = profile
+        self.assertIs(active_heron_policy(self.task), h)
+        self.task._shared_rotation_session = SimpleNamespace(active_profile=profile)
+        self.assertIs(active_heron_policy(self.task), h)
 
     def test_degraded_session_disables_policy(self):
         h = HeronHandoff(self.task, 'Slot 2')

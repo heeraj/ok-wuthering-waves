@@ -10,7 +10,8 @@ from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
 from src.task.toa_manual_defense import MANUAL_DEFENSE_SETTING, ManualDefenseMonitor
-from src.task.toa_echo_policy import HERON_SETTING, HERON_OFF, HERON_OPTIONS, HERON_DESCRIPTION, HeronHandoff
+from src.task.toa_echo_policy import (HERON_SETTING, HERON_OFF, HERON_OPTIONS, HERON_DESCRIPTION,
+                                      HeronHandoff, configured_heron_policy)
 from src.task.toa_team_rotation import (AugustaTeamRotation, OPENER_SETTING, PROFILE_SETTING, RotationIncomplete, matching_team)
 from src.task.toa_guided_rotation import (ROTATION_SETTING, PROFILE_OPTIONS, LEGACY_PROFILE, GENERIC_PROFILE,
                                           AUGUSTA_PROFILE, LINGYANG_PROFILE, GUIDED_ORDERS, OPTIONAL_SUPPORT_CORES,
@@ -703,7 +704,7 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         # Do not force an Intro: the preview just observed full Concerto,
         # and the inherited switch confirms the target's active party slot.
         target = self._toa_team_rotation.next_target(current_char, True)
-        heron = getattr(profile, 'heron_policy', None)
+        heron = configured_heron_policy(profile)
         if heron is not None and heron.is_wearer(current_char):
             def guard():
                 if (not self._rotation_ready(guided_wait=True)

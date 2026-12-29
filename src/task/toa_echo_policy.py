@@ -67,7 +67,18 @@ class HeronHandoff:
                                f'within 15s={age <= 15}; hit and actual buff unverified')
 
 
+def configured_heron_policy(profile):
+    """Return only a real, explicitly installed per-fight policy.
+
+    A generic profile (including legacy profiles and mock objects used by
+    the preview tests) must not implicitly opt in through dynamic attributes.
+    An actual selected HeronHandoff still enforces all its guards.
+    """
+    policy = getattr(profile, 'heron_policy', None)
+    return policy if isinstance(policy, HeronHandoff) else None
+
+
 def active_heron_policy(task):
     session = getattr(task, '_shared_rotation_session', None)
     profile = session.active_profile if session is not None else getattr(task, '_toa_team_rotation', None)
-    return getattr(profile, 'heron_policy', None)
+    return configured_heron_policy(profile)

@@ -8,6 +8,7 @@ import time
 
 from src.task.matrix_presets import MATRIX_OFF, resolve_matrix_preset
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
+from src.task.toa_echo_policy import configured_heron_policy
 from src.task.toa_character_profiles import PHROLOVA_TRIO, plan_party
 from src.task.toa_guided_rotation import (
     CARTETHYIA_PROFILE, GUIDED_ORDERS, guided_order)
@@ -378,7 +379,7 @@ class AdaptiveCombatSession:
         self.task.next_frame()
         if self.current() is not char or self.task.get_current_con() != 1:
             raise RotationIncomplete('adaptive combat: full Concerto not confirmed')
-        heron = getattr(profile, 'heron_policy', None)
+        heron = configured_heron_policy(profile)
         if heron is not None and heron.is_wearer(char):
             def guard():
                 if (self.current() is not char or self.task.get_current_con() != 1
@@ -451,7 +452,7 @@ class AdaptiveCombatSession:
         if char.name == 'ShoreKeeper':
             char.outrotime = char.last_outro_time
             char.dodge_count = 5
-        heron = getattr(self.profile, 'heron_policy', None)
+        heron = configured_heron_policy(self.profile)
         if heron is not None:
             heron.finish(char, target)
         self.task.log_info(f'Adaptive combat: confirmed {char.name} -> {target.name} Intro handoff')

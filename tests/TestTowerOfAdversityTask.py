@@ -14,6 +14,7 @@ from src.task.toa_character_profiles import FACTORY_DEFAULTS
 from src.task.toa_universal_rotation import UniversalTeamRotation
 from src.task.toa_results import ToAOutcome, ToAResult
 from src.task.toa_manual_defense import MANUAL_DEFENSE_SETTING, DefenseInputs
+from src.task.toa_echo_policy import HeronHandoff
 from src.task.toa_team_rotation import OPENER_SETTING, PROFILE_SETTING, RotationIncomplete
 from src.task.toa_guided_rotation import (ROTATION_SETTING, LEGACY_PROFILE, PROFILE_OPTIONS,
                                           AUGUSTA_PROFILE, GENERIC_PROFILE, LINGYANG_PROFILE,
@@ -997,6 +998,42 @@ class TestTowerOfAdversityTask(unittest.TestCase):
         with patch.object(BaseCombatTask, 'switch_next_char') as switch:
             self.task.switch_next_char(char, free_intro=True)
             switch.assert_called_once_with(char, None, False, False)
+
+    def _mock_heron_preview_handoff(self, concerto):
+        profile = Mock()
+        char, target = Mock(), Mock(has_intro=True)
+        char.name, char.index = 'Augusta', 0
+        target.name, target.index = 'Iuno', 1
+        char.echo_available.return_value = True
+        char.click_echo.return_value = True
+        self.task.chars = [char, target]
+        self.task.log_info = Mock()
+        profile.heron_policy = HeronHandoff(self.task, 'Slot 1')
+        profile.next_target.return_value = target
+        self.task._toa_team_rotation = profile
+        self.task._rotation_ready = Mock(return_value=True)
+        self.task.get_current_char = Mock(return_value=char)
+        self.task.get_current_con = Mock(return_value=concerto)
+        self.task.next_frame = Mock()
+        return char, target
+
+    def test_preview_explicit_heron_still_casts_before_verified_handoff(self):
+        char, target = self._mock_heron_preview_handoff(1)
+        def confirm_switch(*args):
+            self.task.get_current_char.return_value = target
+        with patch.object(BaseCombatTask, 'switch_next_char', side_effect=confirm_switch) as switch:
+            self.task.switch_next_char(char, free_intro=True)
+            switch.assert_called_once_with(char, None, False, False)
+        char.click_echo.assert_called_once_with(time_out=0)
+        self.task.next_frame.assert_called_once()
+
+    def test_preview_explicit_heron_blocks_partial_concerto_handoff(self):
+        char, _ = self._mock_heron_preview_handoff(.89)
+        with patch.object(BaseCombatTask, 'switch_next_char') as switch:
+            with self.assertRaisesRegex(RotationIncomplete, 'Heron handoff'):
+                self.task.switch_next_char(char, free_intro=True)
+            switch.assert_not_called()
+        char.click_echo.assert_not_called()
 
     def test_augusta_opener_uses_shared_switch_without_free_intro(self):
         self._mock_preview_opening()
