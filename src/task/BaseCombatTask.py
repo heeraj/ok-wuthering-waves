@@ -16,6 +16,7 @@ from src.task.BaseWWTask import isolate_white_text_to_black, isolate_dim_text_to
 from src.task.adaptive_combat import (AdaptiveCombatSession, FARM_SETTING, SCOPE_SETTING,
                                       SCOPE_OFF, SCOPE_OPTIONS, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME,
                                       StageContinuity, scope_applies, select_rotation)
+from src.task.matrix_presets import MATRIX_SETTING, MATRIX_OFF
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
 from src.task.toa_team_rotation import RotationIncomplete
 
@@ -145,7 +146,8 @@ class BaseCombatTask(CombatCheck):
                     self.log_info('Adaptive combat not applicable: ordinary world fight; original Auto Combat.')
                     return False
                 required = True
-            profile = select_rotation(self)
+            matrix_choice = config.get(MATRIX_SETTING, MATRIX_OFF) if scope == SCOPE_ENDGAME else MATRIX_OFF
+            profile = select_rotation(self, matrix_choice=matrix_choice) if matrix_choice != MATRIX_OFF else select_rotation(self)
             if profile is not None:
                 break
             reason = 'equipped roster not recognized'

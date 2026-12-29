@@ -5,6 +5,7 @@ and the existing switch transaction. The planner is role/affinity-aware, not
 a claim that every native rotation is optimized or fully verified.
 """
 import time
+from dataclasses import replace
 
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation, NativePassExpired
 from src.task.toa_character_profiles import UNIVERSAL_PROFILE, plan_party
@@ -19,10 +20,15 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
     CHECKPOINT_ATTRS = ('last_res', 'last_liberation', 'last_echo', 'last_forte_clear',
                         'last_majesty_hud_return', 'last_heavy', 'perform_anchor')
 
-    def __init__(self, task):
+    def __init__(self, task, order=None):
         self.plan = plan_party(task.chars)
         if self.plan is None:
             raise RotationIncomplete('universal rotation: unknown roster or role')
+        if order is not None:
+            order = tuple(order)
+            if len(order) != len(self.plan.order) or set(order) != set(self.plan.order):
+                raise RotationIncomplete('universal rotation: preset order does not match party')
+            self.plan = replace(self.plan, order=order)
         self._target = None
         self._general_actor = None
         self._field_end = 0

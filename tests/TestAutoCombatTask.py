@@ -8,6 +8,7 @@ from src.scene.WWScene import WWScene
 from src.task.AutoCombatTask import AutoCombatTask
 from src.task.adaptive_combat import (
     AdaptiveCombatSession, SCOPE_SETTING, SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME, FARM_SETTING, StageContinuity)
+from src.task.matrix_presets import MATRIX_SETTING, MATRIX_OFF, MATRIX_AUTO, MATRIX_OPTIONS, PRESETS
 from src.task.toa_character_profiles import FACTORY_DEFAULTS
 from src.task.toa_team_rotation import RotationIncomplete
 
@@ -159,6 +160,30 @@ class TestAutoCombatTask(unittest.TestCase):
         for scope in (SCOPE_OFF, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME):
             self.assertIsNone(self.task.validate_config(SCOPE_SETTING, scope))
         self.assertTrue(self.task.validate_config(SCOPE_SETTING, 'unknown'))
+        self.assertEqual(self.task.config[MATRIX_SETTING], MATRIX_OFF)
+        for choice in MATRIX_OPTIONS:
+            self.assertIsNone(self.task.validate_config(MATRIX_SETTING, choice))
+        self.assertTrue(self.task.validate_config(MATRIX_SETTING, 'invalid preset'))
+
+    def test_matrix_preset_applies_only_in_manual_endgame_scope(self):
+        self.seed_adaptive_party()
+        p = next(p for p in PRESETS if p.key == 'jiyan')
+        char = self.task.chars[2]
+        char.name = char.display_name = 'Baizhi'
+        char.char_type, _, char.buff_time = FACTORY_DEFAULTS['Baizhi']
+        self.task.info_set = Mock()
+        self.task.config[MATRIX_SETTING] = MATRIX_AUTO
+        self.task.config[SCOPE_SETTING] = SCOPE_ALL
+        with patch.object(AdaptiveCombatSession, 'start_monitor'):
+            self.assertTrue(self.task._begin_shared_rotation(self.task.config))
+        self.task.info_set.assert_not_called()
+        self.task._finish_shared_rotation()
+        self.task.config[SCOPE_SETTING] = SCOPE_ENDGAME
+        with patch.object(AdaptiveCombatSession, 'start_monitor'):
+            self.assertTrue(self.task._begin_shared_rotation(self.task.config))
+        self.assertEqual(self.task._shared_rotation_session.profile.order, p.order)
+        self.task.info_set.assert_any_call('Matrix circuit', p.circuit)
+        self.task._finish_shared_rotation()
 
     def test_boss_scope_does_not_arm_on_regular_world_enemy(self):
         self.seed_adaptive_party()

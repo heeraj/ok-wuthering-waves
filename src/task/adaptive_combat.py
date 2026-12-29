@@ -6,6 +6,7 @@ is required. This is deliberately not an automatic stage-navigation task.
 """
 import time
 
+from src.task.matrix_presets import MATRIX_OFF, resolve_matrix_preset
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
 from src.task.toa_character_profiles import plan_party
 from src.task.toa_guided_rotation import (
@@ -116,10 +117,21 @@ class StageContinuity:
         return not self.ended and (self.manual_entry or self.can_wait())
 
 
-def select_rotation(task):
+def select_rotation(task, matrix_choice=MATRIX_OFF):
     """Preserve exact profiles where possible, without an arena-only opener."""
     if plan_party(task.chars) is None:
         return None
+    preset, warning = resolve_matrix_preset(matrix_choice, task.chars)
+    if warning:
+        task.info_set('Matrix preset', 'Standard adaptive matching')
+        task.info_set('Matrix circuit', 'Not selected by preset')
+        task.info_set('Matrix advice', warning)
+        task.log_info(warning, notify=True)
+    if preset:
+        task.info_set('Matrix preset', preset.label)
+        task.info_set('Matrix circuit', preset.circuit)
+        task.info_set('Matrix advice', preset.note)
+        task.log_info(f'Matrix preset: {preset.label}; {preset.note}', notify=True)
     if matching_team(task.chars):
         return AugustaTeamRotation(task, augusta_first=False)
     matches = [name for name in GUIDED_ORDERS if guided_order(name, task.chars)]
@@ -133,7 +145,7 @@ def select_rotation(task):
             # Already in combat: never replay Carlotta's pre-fight setup.
             profile.opener_pending = False
             return profile
-    return UniversalTeamRotation(task)
+    return UniversalTeamRotation(task, order=preset.order if preset else None)
 
 
 class AdaptiveCombatSession:

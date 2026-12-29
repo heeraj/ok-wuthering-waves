@@ -307,5 +307,71 @@ class TestAdaptiveCombatSession(unittest.TestCase):
         task.click.assert_not_called()
 
 
+class TestMatrixPresets(unittest.TestCase):
+    def test_main_plan_vigor_and_factory_coverage(self):
+        from collections import Counter
+        from src.task.matrix_presets import PRESETS, EXTRA_VIGOR, MATRIX_OPTIONS
+        normal = [p for p in PRESETS if not p.alternate]
+        counts = Counter(c for p in normal for c in p.order)
+        self.assertEqual(len(normal), 12)
+        self.assertEqual(sum(counts.values()), 36)
+        self.assertEqual({c for c, n in counts.items() if n == 2}, EXTRA_VIGOR)
+        self.assertTrue(all(n <= (2 if c in EXTRA_VIGOR else 1)
+                            for c, n in counts.items()))
+        self.assertTrue(set(counts) <= FACTORY_DEFAULTS.keys())
+        self.assertEqual(len(MATRIX_OPTIONS), len(set(MATRIX_OPTIONS)))
+        for p in PRESETS:
+            self.assertEqual(len(set(p.order)), 3)
+            self.assertTrue(set(p.order) <= FACTORY_DEFAULTS.keys())
+
+    def test_all_matrix_presets_match_any_slot_order_and_preserve_order(self):
+        from src.task.matrix_presets import PRESETS, MATRIX_AUTO
+        for p in PRESETS:
+            with self.subTest(preset=p.key):
+                task = task_with(*reversed(p.order))
+                for char in task.chars:
+                    if char.name == 'Rover':
+                        char.display_name = 'Rover: Aero'
+                profile = select_rotation(task, matrix_choice=MATRIX_AUTO)
+                self.assertIsNotNone(profile)
+                self.assertEqual(getattr(profile, 'order', ('ShoreKeeper', 'Iuno', 'Augusta')), p.order)
+                task.info_set.assert_any_call('Matrix circuit', p.circuit)
+                task.info_set.assert_any_call('Matrix advice', p.note)
+                if p.key == 'augusta':
+                    self.assertIsInstance(profile, AugustaTeamRotation)
+                elif p.key in ('cartethyia', 'carlotta'):
+                    self.assertIsInstance(profile, AdaptiveTeamRotation)
+                    self.assertNotIsInstance(profile, UniversalTeamRotation)
+                else:
+                    self.assertIsInstance(profile, UniversalTeamRotation)
+
+    def test_named_mismatch_uses_equipped_team_not_requested_characters(self):
+        from src.task.matrix_presets import PRESETS
+        aemeath = next(p for p in PRESETS if p.key == 'aemeath')
+        task = task_with('Jiyan', 'Mortefi', 'Baizhi')
+        profile = select_rotation(task, matrix_choice=aemeath.label)
+        self.assertEqual(profile.order, ('Baizhi', 'Mortefi', 'Jiyan'))
+        self.assertIn('does not match', str(task.log_info.call_args_list))
+
+    def test_unmatched_and_rover_wrong_form_use_original_matching(self):
+        from src.task.matrix_presets import PRESETS, MATRIX_AUTO, MATRIX_OFF
+        cart = next(p for p in PRESETS if p.key == 'cartethyia')
+        task = task_with('Cartethyia', 'Rover', 'Baizhi')
+        for form in ('Rover', 'Rover: Havoc'):
+            task.chars[1].display_name = form
+            actual = select_rotation(task, matrix_choice=cart.label)
+            self.assertIsInstance(actual, UniversalTeamRotation)
+        task = task_with('Xiangliyao', 'Yinlin', 'Verina')
+        ordinary = select_rotation(task, matrix_choice=MATRIX_OFF)
+        actual = select_rotation(task, matrix_choice=MATRIX_AUTO)
+        self.assertEqual(actual.order, ordinary.order)
+        self.assertIn('No Matrix preset matches', str(task.log_info.call_args_list))
+
+    def test_universal_override_rejects_wrong_names(self):
+        task = task_with('Jiyan', 'Mortefi', 'Baizhi')
+        with self.assertRaises(RotationIncomplete):
+            UniversalTeamRotation(task, order=('Jiyan', 'Mortefi', 'Verina'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -7,6 +7,7 @@ from src.task.BaseCombatTask import BaseCombatTask, NotInCombatException, CharDe
 from src.task.task_icons import task_icon
 from src.task.adaptive_combat import (SCOPE_SETTING, SCOPE_OPTIONS, SCOPE_OFF, SCOPE_ENDGAME, FARM_SETTING, StageContinuity)
 from src.task.toa_team_rotation import RotationIncomplete
+from src.task.matrix_presets import MATRIX_SETTING, MATRIX_OFF, MATRIX_OPTIONS
 
 logger = Logger.get_logger(__name__)
 
@@ -29,6 +30,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
             'Check Levitator': True,
             'Switch to Healer before and after Combat': True,
             SCOPE_SETTING: SCOPE_OFF,
+            MATRIX_SETTING: MATRIX_OFF,
             FARM_SETTING: False,
         })
         self.config_description = {
@@ -37,9 +39,11 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
             'Check Levitator': 'Toggle the levitator and verify if the character is floating',
             'Switch to Healer before and after Combat': 'Better Chance to Keep Character Alive (no forced healer opener in adaptive combat)',
             SCOPE_SETTING: 'Off: original combat. Bosses and instances: full rotations for recognized bosses/non-world combat; ordinary world enemies stay fast. All combat: use the equipped team in any detected fight. Endgame challenge (manual entry): select before Tower of Adversity, Whimpering Wastes, Endstate Matrix, Tactical Hologram or Fantasies of the Thousand Gateways; adaptive for detected combat with a bounded read-only wait between waves/rooms even without a timer. Return to Bosses and instances or Off afterward. Full rotations enable Liberation during that fight. Applies on next combat entry.',
+            MATRIX_SETTING: 'For Endstate Matrix only: select Endgame challenge (manual entry) above. Each preset shows recommended boss | circuit | team. Equip your team and choose the circuit manually. Auto-match uses the actual recognized roster; a mismatched choice never forces a different character. Detailed hint appears in Info/Log on combat entry. Off restores normal adaptive matching for other modes. Recommendations are for Phase I (Dec 29, 2026); verify Vigor, equipment, and Resonance Mode in game.',
             FARM_SETTING: 'Also apply the selected adaptive scope to on-demand tasks using the shared combat_once engine; off by default. Manual-entry endgame scope is Auto Combat only. Does not change Tower task settings or stage navigation.',
         }
         self.config_type[SCOPE_SETTING] = {'type': 'drop_down', 'options': list(SCOPE_OPTIONS)}
+        self.config_type[MATRIX_SETTING] = {'type': 'drop_down', 'options': list(MATRIX_OPTIONS)}
         self._adaptive_suspended = False
         self._adaptive_stage = None
         self._adaptive_suspended_at = 0
@@ -49,6 +53,8 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
     def validate_config(self, key, value):
         if key == SCOPE_SETTING and value not in SCOPE_OPTIONS:
             return self.tr('Select a valid Adaptive Team Rotation scope.')
+        if key == MATRIX_SETTING and value not in MATRIX_OPTIONS:
+            return self.tr('Select a valid Endstate Matrix preset.')
         if key == FARM_SETTING and type(value) is not bool:
             return self.tr('Select on or off for adaptive on-demand combat.')
         return super().validate_config(key, value)
