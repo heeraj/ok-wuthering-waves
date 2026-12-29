@@ -17,6 +17,7 @@ from src.task.adaptive_combat import (AdaptiveCombatSession, FARM_SETTING, SCOPE
                                       SCOPE_OFF, SCOPE_OPTIONS, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME,
                                       StageContinuity, scope_applies, select_rotation)
 from src.task.matrix_presets import MATRIX_SETTING, MATRIX_OFF
+from src.task.toa_echo_policy import HERON_SETTING, HERON_OFF, HeronHandoff
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
 from src.task.toa_team_rotation import RotationIncomplete
 
@@ -159,6 +160,7 @@ class BaseCombatTask(CombatCheck):
                 raise RotationIncomplete(f'adaptive entry: {reason} after fresh HUD checks; no generic swaps')
             self.log_info(f'Adaptive combat not armed: {reason}; boss/instance scope not verified.')
             return False
+        profile.heron_policy = HeronHandoff(self, config.get(HERON_SETTING, HERON_OFF))
         session = AdaptiveCombatSession(self, profile, scope)
         self._shared_rotation_session = session
         try:

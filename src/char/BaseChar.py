@@ -539,6 +539,10 @@ class BaseChar:
         Returns:
             bool: 如果成功点击则返回 True。
         """
+        from src.task.toa_echo_policy import active_heron_policy
+        heron = active_heron_policy(self.task)
+        if heron is not None and heron.deferred(self):
+            return False
         if time_out == 0 and self.echo_available():
             self.send_echo_key()
             self.record_echo_use()
@@ -759,6 +763,10 @@ class BaseChar:
         Returns:
             bool: 如果可用则返回 True。
         """
+        from src.task.toa_echo_policy import active_heron_policy
+        heron = active_heron_policy(self.task)
+        if heron is not None and heron.deferred(self):
+            return False
         return self.available('echo', check_color=False)
 
     def extra_action_available(self):

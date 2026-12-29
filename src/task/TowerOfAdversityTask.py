@@ -10,6 +10,7 @@ from src.task.BaseWWTask import binarize_for_matching, convert_bw
 from src.task.WWOneTimeTask import WWOneTimeTask
 from src.task.task_icons import task_icon
 from src.task.toa_manual_defense import MANUAL_DEFENSE_SETTING, ManualDefenseMonitor
+from src.task.toa_echo_policy import HERON_SETTING, HERON_OFF, HERON_OPTIONS, HERON_DESCRIPTION, HeronHandoff
 from src.task.toa_team_rotation import (AugustaTeamRotation, OPENER_SETTING, PROFILE_SETTING, RotationIncomplete, matching_team)
 from src.task.toa_guided_rotation import (ROTATION_SETTING, PROFILE_OPTIONS, LEGACY_PROFILE, GENERIC_PROFILE,
                                           AUGUSTA_PROFILE, LINGYANG_PROFILE, GUIDED_ORDERS, OPTIONAL_SUPPORT_CORES,
@@ -112,10 +113,13 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
             MODE_SETTING: GUIDED_MODE,
             RECOVERY_SETTING: True,
             MANUAL_DEFENSE_SETTING: False,
+            HERON_SETTING: HERON_OFF,
         })
         self.config_type[MODE_SETTING] = {'type': 'drop_down', 'options': list(MODE_OPTIONS)}
         self.config_type[ROTATION_SETTING] = {'type': 'drop_down', 'options': list(PROFILE_OPTIONS)}
+        self.config_type[HERON_SETTING] = {'type': 'drop_down', 'options': list(HERON_OPTIONS)}
         self.config_description.update({
+            HERON_SETTING: HERON_DESCRIPTION,
             'Target Stars': 'Desired stars (0 means any clear; 1 to 3 for a specific target).',
             'Maximum Retries': 'Additional attempts after the first attempt (0 to 10).',
             'Automatically Start Challenge': 'Start the selected floor after recognizing the challenge screen.',
@@ -133,6 +137,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         })
 
     def validate_config(self, key, value):
+        if key == HERON_SETTING and value not in HERON_OPTIONS:
+            return self.tr("Select valid Heron main Echo slots.")
         if key == MODE_SETTING:
             if value not in MODE_OPTIONS:
                 return self.tr('Select a valid Tower combat mode.')
@@ -697,12 +703,26 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         # Do not force an Intro: the preview just observed full Concerto,
         # and the inherited switch confirms the target's active party slot.
         target = self._toa_team_rotation.next_target(current_char, True)
+        heron = getattr(profile, 'heron_policy', None)
+        if heron is not None and heron.is_wearer(current_char):
+            def guard():
+                if (not self._rotation_ready(guided_wait=True)
+                        or self.get_current_char() is not current_char
+                        or self.get_current_con() != 1
+                        or target is current_char or profile.next_target(current_char, True) is not target):
+                    raise RotationIncomplete('Heron handoff: Concerto or intended target changed')
+            heron.prepare(current_char, target, guard)
+            guard()
+            self.next_frame()
+            guard()
         super().switch_next_char(current_char, post_action, False, target_low_con)
         if self.get_current_char() is not target or not target.has_intro:
             raise RotationIncomplete('expected full-Concerto switch not confirmed')
         if current_char.name == 'ShoreKeeper':
             current_char.outrotime = current_char.last_outro_time
             current_char.dodge_count = 5
+        if heron is not None:
+            heron.finish(current_char, target)
         self.log_info(f'Tower rotation preview: confirmed {current_char.name} -> {target.name} Intro handoff')
 
     def _result_text(self, *coords):
@@ -1003,6 +1023,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 self._toa_team_rotation = rotation_class(self, choice)
                 mode_label = "adaptive" if adaptive else "guided"
                 self.log_info(f'Tower {mode_label} enabled: {choice}; cycle: {" -> ".join(planned_order)}. Experimental HUD-based rotation.', notify=True)
+            if self._toa_team_rotation is not None:
+                self._toa_team_rotation.heron_policy = HeronHandoff(self, self.config.get(HERON_SETTING, HERON_OFF))
             now = time.monotonic()
             self._toa_last_timer_seen = now
             self._toa_deadline = now + self.MAX_COMBAT_SECONDS

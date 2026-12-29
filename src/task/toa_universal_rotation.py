@@ -36,6 +36,7 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         self._general_passes = 0
         self._general_last_con = 0
         self._general_markers = {}
+        self._yinlin_forte_spent = False
         super().__init__(task, UNIVERSAL_PROFILE)
 
     def current_order(self):
@@ -141,6 +142,30 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
     def _snapshot(self, char):
         return {name: getattr(char, name, -1) for name in self.CHECKPOINT_ATTRS}
 
+    def _yinlin_for_jinhsi(self, char):
+        return char.name == 'Yinlin' and 'Jinhsi' in self.order
+
+    def _yinlin_stack_pass(self, char):
+        """Build and observe enhanced Heavy spend before Jinhsi handoff."""
+        if self._yinlin_forte_spent:
+            # Preserve the 18s mark window instead of rebuilding another Forte.
+            if self._con(char) != 1:
+                self._basic(char, .8)
+            self.native_requested = True
+            return
+        if not self.lib_count:
+            self._lib(char)
+        if not char.is_mouse_forte_full():
+            self._skill(char)
+            self._basic(char, 1.3)
+        if char.is_mouse_forte_full():
+            # A basic hit also attempts to establish the prerequisite Sinner's Mark.
+            self._basic(char, .35)
+            self._yinlin_forte_spent = self._forte(char, char.is_mouse_forte_full)
+            if self._yinlin_forte_spent:
+                self.task.log_info('Tower universal: Yinlin full Forte consumed; Punishment Mark hit unverified')
+        self.native_requested = self._yinlin_forte_spent
+
     def _native_pass(self, char, deadline):
         """One native pass; all switch requests remain advisory."""
         self._guard(char)
@@ -151,7 +176,10 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         self._general_passes += 1
         self.task.log_info(f'Tower universal: {char.name} native pass #{self._general_passes}')
         try:
-            char.perform()
+            if self._yinlin_for_jinhsi(char):
+                self._yinlin_stack_pass(char)
+            else:
+                char.perform()
         except NativePassExpired:
             self.task.log_info(f'Tower universal: {char.name} native checkpoint timeout; rechecking HUD')
         finally:
@@ -165,6 +193,10 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
             return False
         if self._pick_target(char) is char:
             return False
+        if self._yinlin_for_jinhsi(char) and not self._yinlin_forte_spent:
+            if not degraded:
+                return False
+            self.task.log_info('Tower universal: Yinlin degraded handoff; enhanced Heavy spend not verified')
         self.ready = True
         self.recovery_handoff = degraded
         label = 'degraded full-Concerto handoff' if degraded else 'native request + full Concerto'
@@ -239,6 +271,7 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         self.native_requested = False
         self._general_passes = 0
         self._attempted_full_lib = False
+        self._yinlin_forte_spent = False
         self._general_last_con = self._con(char)
         self._general_markers = self._snapshot(char)
         self._field_end = time.monotonic() + self.TOTAL_FIELD_SECONDS

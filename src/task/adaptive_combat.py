@@ -340,6 +340,17 @@ class AdaptiveCombatSession:
         self.task.next_frame()
         if self.current() is not char or self.task.get_current_con() != 1:
             raise RotationIncomplete('adaptive combat: full Concerto not confirmed')
+        heron = getattr(profile, 'heron_policy', None)
+        if heron is not None and heron.is_wearer(char):
+            def guard():
+                if (self.current() is not char or self.task.get_current_con() != 1
+                        or profile.next_target(char, True) is not target
+                        or target.get_switch_priority(current_char=char, has_intro=True, target_low_con=False) <= 0):
+                    raise RotationIncomplete('Heron handoff: Concerto or intended target changed')
+            heron.prepare(char, target, guard)
+            guard()
+            self.task.next_frame()
+            guard()
         char.current_con = 1
         self.source, self.target = char, target
 
@@ -380,6 +391,9 @@ class AdaptiveCombatSession:
         if char.name == 'ShoreKeeper':
             char.outrotime = char.last_outro_time
             char.dodge_count = 5
+        heron = getattr(self.profile, 'heron_policy', None)
+        if heron is not None:
+            heron.finish(char, target)
         self.task.log_info(f'Adaptive combat: confirmed {char.name} -> {target.name} Intro handoff')
 
     def clear_switch(self):
