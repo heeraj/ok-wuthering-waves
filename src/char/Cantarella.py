@@ -1,11 +1,13 @@
 import time
 from src.char.BaseChar import BaseChar, SwitchPriority, forte_white_color
+from src.task.toa_character_profiles import PHROLOVA_TRIO, phrolova_maestro_active
 
 
 class Cantarella(BaseChar):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.last_heavy = -1
+        self.last_perception_drain = -1
         self.check_f_on_switch = True
 
     def get_switch_priority(self, current_char=None, has_intro=False, target_low_con=False):
@@ -14,11 +16,21 @@ class Cantarella(BaseChar):
         return super().get_switch_priority(current_char, has_intro, target_low_con)
 
     def do_perform(self):
-        perform_under_outro = False
+        party = [c for c in self.task.chars if c is not None]
+        maestro_trio = (len(party) == 3 and {c.name for c in party} == set(PHROLOVA_TRIO)
+                        and any(phrolova_maestro_active(c) for c in party))
+        # Stay on the native Mirage chain during Hecate even if an advisory
+        # switch cleared the Intro flag. Never fabricate an actual Intro.
+        perform_under_outro = maestro_trio
         if self.has_intro:
             self.continues_normal_attack(1.2)
             if self.has_sub_dps_intro and self.check_outro() in {'char_roccia', 'char_sanhua'}:
                 perform_under_outro = True
+            if maestro_trio:
+                # Skill supplies Trance; equipped Echo after the real Intro
+                # contributes to Abyssal Rebirth and Hecate. No auto-dash.
+                self.click_resonance(send_click=False, time_out=.9)
+                self.click_echo(time_out=.5)
         self.click_liberation()
         if self.is_mouse_forte_full() or not self.is_forte_full():
             self.click_resonance()
@@ -36,9 +48,23 @@ class Cantarella(BaseChar):
         count = -0.1
         while self.time_elapsed_accounting_for_freeze(self.last_heavy) < 8 and not self.is_mouse_forte_full():
             now = time.time()
-            if self.resonance_available() and self.click_resonance(send_click=False):
-                if not perform_under_outro:
+            # The existing white Forte marker plus no heavy prompt is our
+            # best proxy for the enhanced skill. A cleared marker is evidence
+            # of spending Shiver, not proof of a hit.
+            if self.resonance_available():
+                drain_ready = not self.is_mouse_forte_full() and self.is_forte_full()
+                self.task.mouse_up()
+                requested = self.click_resonance(send_click=False, time_out=.9)[0]
+                if requested and drain_ready:
+                    self.sleep(.65)
+                    self.task.next_frame()
+                    if not self.is_forte_full():
+                        self.last_perception_drain = time.time()
+                        self.logger.info('Cantarella Perception Drain proxy consumed; hit unverified')
+                if requested and (not perform_under_outro or
+                                  (drain_ready and not self.is_forte_full())):
                     self.task.mouse_up()
+                    self.click_echo()
                     return self.switch_next_char() 
             if not perform_under_outro and self.need_fast_perform() and self.time_elapsed_accounting_for_freeze(self.last_perform) > 1.1:
                 break 

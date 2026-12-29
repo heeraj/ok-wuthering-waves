@@ -8,8 +8,10 @@ import time
 from dataclasses import replace
 
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation, NativePassExpired
-from src.task.toa_character_profiles import PHROLOVA_TRIO, UNIVERSAL_PROFILE, plan_party
+from src.task.toa_character_profiles import (PHROLOVA_TRIO, UNIVERSAL_PROFILE,
+                                            phrolova_maestro_active, plan_party)
 from src.task.toa_team_rotation import RotationIncomplete
+from src.task.toa_echo_policy import configured_heron_policy
 
 
 class UniversalTeamRotation(AdaptiveTeamRotation):
@@ -18,7 +20,7 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
     INITIAL_FIELD_SECONDS = 38
     TOTAL_FIELD_SECONDS = 58
     CHECKPOINT_ATTRS = ('last_res', 'last_liberation', 'last_echo', 'last_forte_clear',
-                        'last_majesty_hud_return', 'last_heavy', 'perform_anchor')
+                        'last_majesty_hud_return', 'last_heavy', 'perform_anchor', 'last_perception_drain')
 
     def __init__(self, task, order=None):
         self.plan = plan_party(task.chars)
@@ -37,9 +39,11 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         self._general_last_con = 0
         self._general_markers = {}
         self._yinlin_forte_spent = False
-        self._maestro_cue_passes = 0
+        self._maestro_partial_target = None
         self._support_echo_attempted = False
         super().__init__(task, UNIVERSAL_PROFILE)
+        if self.order == PHROLOVA_TRIO:
+            self.strict_order = True
 
     def current_order(self):
         fresh = plan_party(self.task.chars)
@@ -87,7 +91,11 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         return target
 
     def next_target(self, current, has_intro):
-        if not has_intro or self.current_order() != self.order or current is not self.actor:
+        if self.current_order() != self.order or current is not self.actor:
+            return current
+        if self._maestro_partial_target is not None and self.maestro_control(current):
+            return self._maestro_partial_target
+        if not has_intro:
             return current
         if self._target is not None:
             # Freeze the selected recipient for the entire switch transaction.
@@ -171,32 +179,30 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
     def maestro_control(self, char):
         # Timing evidence from the existing R animation return, not a new
         # visual Maestro detector. A real return to Phrolova ends Maestro.
-        return (tuple(self.order) == PHROLOVA_TRIO and char is not None
-                and char.name == 'Phrolova' and char.last_liberation > 0
-                and char.last_liberation >= char.last_switch_in_time
-                and char.time_elapsed_accounting_for_freeze(char.last_liberation) < 24)
+        return tuple(self.order) == PHROLOVA_TRIO and phrolova_maestro_active(char)
 
     def _maestro_handoff(self, char):
-        # In Maestro, E/Forte don't behave as in Compose, and another R
-        # can end Hecate. Never restart the regular native handler here.
+        # A fresh R is the end of Phrolova's active turn. Never use attacks,
+        # auxiliary Echo/Forte, or repeat R while waiting for the recipient.
         self.native_requested = True
         if self._general_handoff(char):
             return True
         session = getattr(self.task, '_shared_rotation_session', None)
-        # Short Basic cues attack with Hecate and give the ring time to settle.
-        # Do not claim that Hecate restores the missing Concerto.
-        while self._maestro_cue_passes < 2 and self.maestro_control(char):
-            self._maestro_cue_passes += 1
-            self.task.log_info(f'Tower universal: Phrolova Maestro cue #{self._maestro_cue_passes}; no E/R replay')
-            self._basic(char, .85)
-            if self._general_handoff(char):
+        if self.maestro_control(char):
+            if session is not None and session.active_profile is self:
+                session.phrolova_maestro_handoff(char)
                 return True
-        if self.maestro_control(char) and session is not None and session.active_profile is self:
-            # A missed opener hit can leave Concerto partial. Preserve the
-            # remaining off-field Hecate window and planned recipient; no
-            # fabricated Intro or random generic swap.
-            session.phrolova_maestro_handoff(char)
-            return True
+            # Assisted Tower has its own guarded switch transaction.
+            if getattr(self.task, '_toa_team_rotation', None) is self:
+                target = next(c for c in self.task.chars if c.name == 'Roccia')
+                if target.get_switch_priority(current_char=char, has_intro=False,
+                                              target_low_con=False) > 0:
+                    self._maestro_partial_target = target
+                    try:
+                        self.task.phrolova_maestro_handoff(char, target)
+                        return True
+                    finally:
+                        self._maestro_partial_target = None
         return False
 
     def _native_pass(self, char, deadline):
@@ -219,6 +225,18 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
             self.native_running = False
             self.task._release_adaptive_native_inputs(self)
         self._guard(char)
+        if (tuple(self.order) == PHROLOVA_TRIO and char.name == 'Roccia'
+                and not self._support_echo_attempted
+                and char.last_echo <= self._general_markers['last_echo']
+                and not char.air_forte_ready()):
+            heron = configured_heron_policy(self)
+            phro = next(c for c in self.task.chars if c.name == 'Phrolova')
+            if (self.maestro_control(phro) and (heron is None or not heron.is_wearer(char))
+                    and char.echo_available()):
+                self._support_echo_attempted = True
+                self.echo_requested |= bool(char.click_echo(time_out=.5))
+                self.task.log_info(f'Tower universal: Roccia early teammate Echo requested={self.echo_requested}; hit unverified')
+                self._guard(char)
 
     def _general_handoff(self, char, *, degraded=False):
         self._guard(char)
@@ -226,10 +244,20 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
             return False
         if self._pick_target(char) is char:
             return False
+        if tuple(self.order) == PHROLOVA_TRIO and char.name == 'Phrolova' and not self.maestro_control(char):
+            if not degraded:
+                # Full Concerto alone is not an opener completion signal.
+                return False
+            self.task.log_info('Tower universal: Phrolova degraded handoff; Maestro return not observed')
         if self._yinlin_for_jinhsi(char) and not self._yinlin_forte_spent:
             if not degraded:
                 return False
             self.task.log_info('Tower universal: Yinlin degraded handoff; enhanced Heavy spend not verified')
+        if tuple(self.order) == PHROLOVA_TRIO and char.name == 'Cantarella':
+            if char.last_perception_drain <= self._general_markers.get('last_perception_drain', -1):
+                if not degraded:
+                    return False
+                self.task.log_info('Tower universal: Cantarella degraded handoff; Perception Drain spend not verified')
         # Unique teammate Echo casts are important for Hecate. Native Roccia
         # can request an early swap without casting Q; give each teammate
         # one opportunity through the normal equipped-Echo helper. Manually
@@ -254,11 +282,11 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
     def _run_general(self, char, passes, deadline, recovery=False):
         for _ in range(passes):
             self._guard(char)
+            if self.maestro_control(char):
+                return self._maestro_handoff(char)
             con = self._con(char)
             if time.monotonic() >= deadline:
                 break
-            if self.maestro_control(char):
-                return self._maestro_handoff(char)
             protected = self._protected_burst(char)
             # A second native pass can complete quickswap-style characters
             # without switching away. An already observed R is never
@@ -288,6 +316,9 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
                 self._guard(char)
             self._general_last_con = con
             self._native_pass(char, deadline)
+            if self.maestro_control(char):
+                self.task.log_info('Tower universal: Phrolova R return; immediate switch-only handoff')
+                return self._maestro_handoff(char)
             after = self._con(char)
             self.echo_requested |= char.last_echo > self._general_markers['last_echo']
             self.skill_requested |= char.last_res > self._general_markers['last_res']
@@ -323,7 +354,7 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         self._general_passes = 0
         self._attempted_full_lib = False
         self._yinlin_forte_spent = False
-        self._maestro_cue_passes = 0
+        self._maestro_partial_target = None
         self._support_echo_attempted = False
         self._general_last_con = self._con(char)
         self._general_markers = self._snapshot(char)
@@ -343,6 +374,8 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         if char.name == 'Rover' and getattr(char, 'display_name', None) not in (
                 'Rover: Spectro', 'Rover: Havoc', 'Rover: Aero', 'Rover: Electro'):
             return False
+        if self.maestro_control(char):
+            return self._maestro_handoff(char)
         if self.task.config.get('Auto Target', True):
             self.task.target_enemy(time_out=1)
             self._guard(char)
@@ -361,7 +394,7 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
             return
         if self.maestro_control(char):
             if not self._maestro_handoff(char):
-                self._basic(char, .8)
+                char.sleep(.15, check_combat=False)
             return
         if self._protected_burst(char) or (char.name == 'Lily' and char.in_slumberland()):
             # Continue with the kit's own native checkpoints on the next
@@ -379,4 +412,4 @@ class UniversalTeamRotation(AdaptiveTeamRotation):
         if char.name == 'Rover' and getattr(char, 'display_name', None) not in (
                 'Rover: Spectro', 'Rover: Havoc', 'Rover: Aero', 'Rover: Electro'):
             return True
-        return super().protected_for_fallback(char)
+        return self.maestro_control(char) or super().protected_for_fallback(char)

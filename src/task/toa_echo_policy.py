@@ -12,7 +12,8 @@ HERON_SLOTS = {
 HERON_OPTIONS = tuple(HERON_SLOTS)
 HERON_DESCRIPTION = (
     'Optional: specify only party slots actually equipped with regular/Phantom '
-    'Impermanence Heron as main Echo. Reserve Q for the verified Outro handoff. '
+    'Impermanence Heron as main Echo (NOT Nightmare: Impermanence Heron). '
+    'Reserve Q for the verified Outro handoff. '
     'Check this after gear or party changes. Off preserves original Echo timing. '
     'Echo hit/buff is not visually confirmed. Applies on next adaptive fight.')
 

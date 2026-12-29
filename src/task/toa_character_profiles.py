@@ -10,6 +10,20 @@ from math import isfinite
 
 UNIVERSAL_PROFILE = 'Universal character rotation'
 PHROLOVA_TRIO = ('Phrolova', 'Roccia', 'Cantarella')
+
+
+def phrolova_maestro_active(char):
+    """Conservative phase evidence from a completed R and no subsequent entry."""
+    if char is None or char.name != 'Phrolova':
+        return False
+    combat_start = getattr(getattr(char, 'task', None), 'combat_start', 0)
+    if not isinstance(combat_start, (int, float)):
+        combat_start = 0
+    return (char.last_liberation > 0
+            and char.last_liberation >= max(char.last_switch_in_time, combat_start)
+            and char.time_elapsed_accounting_for_freeze(char.last_liberation) < 24)
+
+
 HEALER = 'Healer'
 SUB = 'SubDps'
 MAIN = 'MainDps'

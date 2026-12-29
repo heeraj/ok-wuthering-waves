@@ -54,7 +54,7 @@ PRESETS = (
     MatrixPreset('xuanling', ('Chisa', 'Rebecca', 'YangYangSp'), NEGATIVE, 'Suhsin',
                  'Chisa applies Havoc Bane and builds Forte; Rebecca uses Fervor finisher and Liberation, passes Heavy buff directly to Xuanling; finish both Feather and Azure attacks. No Unison bonus assumed; avoid Heron.'),
     MatrixPreset('phrolova', ('Phrolova', 'Roccia', 'Cantarella'), BASIC, 'Mimic',
-                 'Phrolova establishes Hecate; Roccia completes aerial bounces; Cantarella casts Echoes and lands Perception Drain before passing back to Phrolova. Echo circuit; General fallback. Avoid Heron.'),
+                 'Phrolova: six Notes, Forte, R then immediately swap to Roccia. Complete Roccia aerial bounces and use Nightmare Heron Q during Maestro, not reserved for Outro. Cantarella: Mirage, Echo skills and Perception Drain, then Outro to Phrolova. Avoid Impermanence Heron boss (Havoc resistance).'),
     MatrixPreset('galbrena', ('Mornye', 'Rebecca', 'Galbrena'), BASIC, 'Heron',
                  'Mornye inversion, Rebecca full Outro into Galbrena; complete demon-state burst and Echo-related attacks. Use distinct Echoes. Also Suhsin/Mimic, though Rebecca faces Electro resistance at Suhsin.'),
     MatrixPreset('cartethyia', ('Baizhi', 'Rover', 'Cartethyia'), NEGATIVE, 'Hyvatia',

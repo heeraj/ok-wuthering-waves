@@ -668,6 +668,20 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
                 super().send_key_up(key)
                 profile.native_keys.discard(key)
 
+    def phrolova_maestro_handoff(self, char, target):
+        profile = self._toa_team_rotation
+        if (not isinstance(profile, UniversalTeamRotation)
+                or not profile.maestro_control(char)
+                or profile.next_target(char, False) is not target
+                or target.name != 'Roccia'
+                or self.get_current_char() is not char):
+            raise RotationIncomplete('Tower Maestro handoff: actor or recipient not verified')
+        self.log_info('Tower Maestro recovery: -> Roccia; full Concerto not confirmed')
+        self._generic_switch_next_char(char)
+        if self.get_current_char() is not target:
+            raise RotationIncomplete('Tower Maestro handoff: switch not confirmed')
+        self.log_info(f'Tower Maestro recovery: confirmed Phrolova -> Roccia, intro={target.has_intro}')
+
     def switch_next_char(self, current_char, post_action=None, free_intro=False, target_low_con=False):
         if self._toa_team_rotation is None:
             return super().switch_next_char(current_char, post_action, free_intro, target_low_con)
@@ -705,7 +719,8 @@ class TowerOfAdversityTask(WWOneTimeTask, BaseCombatTask):
         # and the inherited switch confirms the target's active party slot.
         target = self._toa_team_rotation.next_target(current_char, True)
         heron = configured_heron_policy(profile)
-        if heron is not None and heron.is_wearer(current_char):
+        if (heron is not None and heron.is_wearer(current_char)
+                and not (isinstance(profile, UniversalTeamRotation) and profile.maestro_control(current_char))):
             def guard():
                 if (not self._rotation_ready(guided_wait=True)
                         or self.get_current_char() is not current_char

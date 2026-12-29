@@ -380,7 +380,7 @@ class AdaptiveCombatSession:
         if self.current() is not char or self.task.get_current_con() != 1:
             raise RotationIncomplete('adaptive combat: full Concerto not confirmed')
         heron = configured_heron_policy(profile)
-        if heron is not None and heron.is_wearer(char):
+        if heron is not None and heron.is_wearer(char) and not self.maestro_control(char):
             def guard():
                 if (self.current() is not char or self.task.get_current_con() != 1
                         or profile.next_target(char, True) is not target

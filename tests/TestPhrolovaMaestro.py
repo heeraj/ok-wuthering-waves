@@ -46,9 +46,36 @@ class TestPhrolovaMaestro(unittest.TestCase):
         self.session.phrolova_maestro_handoff = Mock()
         import time
         self.assertTrue(self.profile._run_general(self.phro, 4, time.monotonic()+10))
-        self.assertEqual(self.profile._basic.call_count, 2)
+        self.profile._basic.assert_not_called()
         self.profile._native_pass.assert_not_called()
         self.session.phrolova_maestro_handoff.assert_called_once_with(self.phro)
+
+    def test_partial_tower_handoff_requests_no_attack(self):
+        self.task._shared_rotation_session = None
+        self.task._toa_team_rotation = self.profile
+        self.profile.actor = self.phro
+        self.profile._general_handoff = Mock(return_value=False)
+        self.profile._basic = Mock()
+        def swap(char, target):
+            self.assertIs(char, self.phro)
+            self.assertIs(target, self.roccia)
+            self.assertIs(self.profile.next_target(char, False), target)
+            self.assertIs(self.profile.next_target(char, True), target)
+        self.task.phrolova_maestro_handoff = Mock(side_effect=swap)
+        self.assertTrue(self.profile._maestro_handoff(self.phro))
+        self.profile._basic.assert_not_called()
+        self.task.phrolova_maestro_handoff.assert_called_once_with(self.phro, self.roccia)
+        self.assertIsNone(self.profile._maestro_partial_target)
+
+    def test_maestro_recovery_waits_without_attacking(self):
+        self.profile._general_actor = self.phro
+        self.profile._guard = Mock()
+        self.profile._maestro_handoff = Mock(return_value=False)
+        self.profile._basic = Mock()
+        self.phro.sleep = Mock()
+        self.profile.guarded_recovery_step(self.phro)
+        self.profile._basic.assert_not_called()
+        self.phro.sleep.assert_called_once_with(.15, check_combat=False)
 
     def test_full_concerto_no_degraded_swap(self):
         self.profile._general_handoff = Mock(return_value=True)
@@ -58,12 +85,40 @@ class TestPhrolovaMaestro(unittest.TestCase):
         self.profile._basic.assert_not_called()
         self.session.phrolova_maestro_handoff.assert_not_called()
 
+    def test_full_concerto_before_maestro_does_not_complete_opener(self):
+        self.phro.last_liberation = -1
+        self.profile._guard = Mock()
+        self.profile._con = Mock(return_value=1)
+        self.profile._protected_burst = Mock(return_value=False)
+        self.profile._pick_target = Mock(return_value=self.roccia)
+        self.phro.switch_next_char = Mock()
+        self.assertFalse(self.profile._general_handoff(self.phro))
+        self.phro.switch_next_char.assert_not_called()
+
+    def test_cantarella_needs_drain_checkpoint_before_normal_handoff(self):
+        self.profile._guard = Mock()
+        self.profile._con = Mock(return_value=1)
+        self.profile._protected_burst = Mock(return_value=False)
+        self.profile._pick_target = Mock(return_value=self.phro)
+        self.profile._general_markers = {'last_perception_drain': -1}
+        self.profile._support_echo_attempted = True
+        self.canta.last_perception_drain = -1
+        self.canta.switch_next_char = Mock()
+        self.assertFalse(self.profile._general_handoff(self.canta))
+        self.canta.switch_next_char.assert_not_called()
+        self.canta.last_perception_drain = 101
+        self.assertTrue(self.profile._general_handoff(self.canta))
+        self.canta.switch_next_char.assert_called_once()
+
     def test_maestro_not_assumed_after_return_or_expiration(self):
         self.assertTrue(self.profile.maestro_control(self.phro))
         self.phro.last_switch_in_time = 101
         self.assertFalse(self.profile.maestro_control(self.phro))
         self.phro.last_switch_in_time = 99
         self.phro.time_elapsed_accounting_for_freeze.return_value = 24
+        self.assertFalse(self.profile.maestro_control(self.phro))
+        self.phro.time_elapsed_accounting_for_freeze.return_value = 1
+        self.phro.task = SimpleNamespace(combat_start=101)
         self.assertFalse(self.profile.maestro_control(self.phro))
 
     def test_planned_partial_swap_does_not_invent_intro(self):

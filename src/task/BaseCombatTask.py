@@ -19,6 +19,7 @@ from src.task.adaptive_combat import (AdaptiveCombatSession, FARM_SETTING, SCOPE
 from src.task.matrix_presets import MATRIX_SETTING, MATRIX_OFF
 from src.task.toa_echo_policy import HERON_SETTING, HERON_OFF, HeronHandoff
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
+from src.task.toa_character_profiles import phrolova_maestro_active
 from src.task.toa_team_rotation import RotationIncomplete
 
 logger = Logger.get_logger(__name__)
@@ -1089,7 +1090,8 @@ class BaseCombatTask(CombatCheck):
             free_intro (bool, optional): 是否强制认为拥有入场技 (通常在协奏值满时)。默认为 False。
             target_low_con (bool, optional): 是否优先切换到协奏值较低的角色。默认为 False。
         """
-        has_intro = free_intro
+        maestro_switch_only = phrolova_maestro_active(current_char)
+        has_intro = free_intro and not maestro_switch_only
         current_con = 0
         self.update_lib_portrait_icon()
         if not has_intro:
@@ -1105,7 +1107,8 @@ class BaseCombatTask(CombatCheck):
         switch_to = self._choose_switch_target(current_char, has_intro, target_low_con=target_low_con)
         if not switch_to or switch_to == current_char:
             logger.warning(f"{current_char} can't find next char to switch to, performing too fast add a normal attack")
-            current_char.continues_normal_attack(0.2)
+            if not maestro_switch_only:
+                current_char.continues_normal_attack(0.2)
             return
         self._apply_intro_flags(current_char, switch_to, has_intro)
         logger.info(
@@ -1138,13 +1141,14 @@ class BaseCombatTask(CombatCheck):
                             logger.warning(
                                 f"{current_char} can't find next char to switch to after intro "
                                 f"refresh, performing too fast add a normal attack")
-                            current_char.continues_normal_attack(0.2)
+                            if not maestro_switch_only:
+                                current_char.continues_normal_attack(0.2)
                             return
                         logger.info(
                             f'switch_next_char refreshed target after intro became available: '
                             f'{switch_to}')
                 self._apply_intro_flags(current_char, switch_to, has_intro)
-                if has_intro:
+                if has_intro and not maestro_switch_only:
                     current_char.f_break(check_f_on_switch=True)
             if not already_switched:
                 # A pre-switch F break can hide the party HUD after the
@@ -1153,7 +1157,8 @@ class BaseCombatTask(CombatCheck):
                     self.next_frame()
                     continue
                 if switch_to.wait_switch():
-                    self.click()
+                    if not maestro_switch_only:
+                        self.click()
                     self.sleep(0.1)
                     continue
                 if now - last_click > 0.1:
@@ -1163,8 +1168,9 @@ class BaseCombatTask(CombatCheck):
                     if not self._switch_transition_ready(current_char, switch_to, has_intro, start):
                         self.next_frame()
                         continue
-                    self.log_debug('switch not detected, send click')
-                    self.click()
+                    if not maestro_switch_only:
+                        self.log_debug('switch not detected, send click')
+                        self.click()
                     self.sleep(0.001)
                 in_team, current_index, _ = self.in_team()
             if not in_team:
@@ -1188,7 +1194,7 @@ class BaseCombatTask(CombatCheck):
                     self.raise_not_in_combat('failed switch chars')
             else:
                 self.in_liberation = False
-                if not has_intro:
+                if not has_intro and not maestro_switch_only:
                     current_char.f_break(check_f_on_switch=True)
                 current_char.switch_out(con_full=has_intro)
                 switch_to.is_current_char = True

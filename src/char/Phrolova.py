@@ -1,6 +1,7 @@
 import time
 
 from src.char.BaseChar import BaseChar, SwitchPriority
+from src.task.toa_character_profiles import phrolova_maestro_active
 
 
 class Phrolova(BaseChar):
@@ -22,7 +23,17 @@ class Phrolova(BaseChar):
                 return False
         return super().f_break(check_f_on_switch=check_f_on_switch, force=force)
 
+    def switch_next_char(self, post_action=None, free_intro=False, target_low_con=False):
+        if phrolova_maestro_active(self):
+            # No toolbox or other outgoing action after Maestro begins.
+            self.has_intro = self.has_sub_dps_intro = False
+            return self.task.switch_next_char(self, post_action=post_action, free_intro=False,
+                                              target_low_con=target_low_con)
+        return super().switch_next_char(post_action, free_intro, target_low_con)
+
     def do_perform(self):
+        if phrolova_maestro_active(self):
+            return self.switch_next_char()
         self.last_liberation = -1
         perform_under_outro = False
         self.sp = False
@@ -34,7 +45,7 @@ class Phrolova(BaseChar):
             self.continues_right_click(0.1)
         if self.flying():
             self.wait_down()
-        if self.liberation_available() and self.click_liberation(wait_if_cd_ready=0):
+        if self.liberation_available() and self.click_liberation(wait_if_cd_ready=0, click_f=False):
             return self.switch_next_char()
         if self.heavy_and_liber():
             return self.switch_next_char()
@@ -52,7 +63,7 @@ class Phrolova(BaseChar):
             timeout = lambda: self.time_elapsed_accounting_for_freeze(self.last_perform) < 16
             self.sp = True
         while timeout():
-            if self.liberation_available() and self.click_liberation(wait_if_cd_ready=0):
+            if self.liberation_available() and self.click_liberation(wait_if_cd_ready=0, click_f=False):
                 return self.switch_next_char()
             if self.flying():
                 self.shorekeeper_auto_dodge()
@@ -95,7 +106,7 @@ class Phrolova(BaseChar):
     def heavy_and_liber(self):
         if self.heavy_click_forte(check_fun=self.is_mouse_forte_full):
             self.logger.debug('Phrolova heavy_click_forte')
-            self.task.wait_until(lambda: self.click_liberation(wait_if_cd_ready=0), time_out=3)
+            self.task.wait_until(lambda: self.click_liberation(wait_if_cd_ready=0, click_f=False), time_out=3)
             return True
 
     def shorekeeper_auto_dodge(self):
