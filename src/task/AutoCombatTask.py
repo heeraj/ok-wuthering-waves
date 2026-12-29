@@ -181,6 +181,7 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                         if scope != SCOPE_OFF and not self._in_combat:
                             break
                         if not armed:
+                            self.log_info(f'Original Auto Combat selected (adaptive scope={scope}).')
                             self.switch_healer()
                         first_field = False
                     self._perform_combat_field()

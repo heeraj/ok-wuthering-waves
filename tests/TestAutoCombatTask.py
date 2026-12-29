@@ -200,6 +200,39 @@ class TestAutoCombatTask(unittest.TestCase):
         self.task.combat_end.assert_called_once()
         self.assertIsNone(self.task._shared_rotation_session)
 
+    def test_endgame_entry_retries_transient_missing_hud(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ENDGAME
+        self.task.in_team.side_effect = [(False, -1, 0), (True, 1, 3)]
+        with patch.object(AdaptiveCombatSession, 'start_monitor'):
+            self.assertTrue(self.task._begin_shared_rotation(self.task.config))
+        self.assertEqual(self.task.next_frame.call_count, 2)
+        self.task.switch_healer.assert_not_called()
+        self.task._finish_shared_rotation()
+
+    def test_endgame_unrecognized_roster_never_enters_native_loop(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_ENDGAME
+        self.task.load_chars = Mock(return_value=True)
+        with patch('src.task.BaseCombatTask.select_rotation', return_value=None), \
+                patch.object(self.task, '_perform_combat_field') as perform:
+            self.assertTrue(self.task.run())
+        self.assertTrue(self.task._adaptive_suspended)
+        self.task.switch_healer.assert_not_called()
+        perform.assert_not_called()
+        self.task.load_chars.assert_called_once()
+        self.assertTrue(any('no generic swaps' in call.args[0]
+                            for call in self.task.log_info.call_args_list))
+
+    def test_off_scope_explicitly_logs_original_combat(self):
+        self.seed_adaptive_party()
+        self.task.config[SCOPE_SETTING] = SCOPE_OFF
+        self.task.in_combat.side_effect = [True, False]
+        with patch.object(self.task, '_perform_combat_field') as perform:
+            self.assertTrue(self.task.run())
+        perform.assert_called_once()
+        self.task.log_info.assert_any_call('Original Auto Combat selected (adaptive scope=Off).')
+
     def test_native_switch_is_deferred_until_verified_handoff(self):
         self.seed_adaptive_party()
         self.task.config[SCOPE_SETTING] = SCOPE_ALL

@@ -14,7 +14,8 @@ from src.char.CharFactory import get_char_by_pos
 from src.combat.CombatCheck import CombatCheck
 from src.task.BaseWWTask import isolate_white_text_to_black, isolate_dim_text_to_black, binarize_for_matching
 from src.task.adaptive_combat import (AdaptiveCombatSession, FARM_SETTING, SCOPE_SETTING,
-                                      SCOPE_OFF, SCOPE_OPTIONS, SCOPE_BOSSES, SCOPE_ALL, StageContinuity, scope_applies, select_rotation)
+                                      SCOPE_OFF, SCOPE_OPTIONS, SCOPE_BOSSES, SCOPE_ALL, SCOPE_ENDGAME,
+                                      StageContinuity, scope_applies, select_rotation)
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
 from src.task.toa_team_rotation import RotationIncomplete
 
@@ -105,29 +106,56 @@ class BaseCombatTask(CombatCheck):
         scope = config.get(SCOPE_SETTING, SCOPE_OFF) if config is not None else SCOPE_OFF
         if scope not in SCOPE_OPTIONS[1:] or not self._in_combat:
             return False
-        # Recognition is performed by CombatCheck/load_chars first. Never
-        # begin on a challenge selection screen, loading screen or old party.
-        self.next_frame()
-        visible, index, count = self.in_team()
-        char = self.get_current_char()
-        if (not visible or char is None or index != char.index or count != len(self.chars)
-                or self.find_one('revive_confirm_hcenter_vcenter', threshold=.8)
-                or not self.in_combat()):
-            return False
-        if scope == SCOPE_BOSSES:
-            in_world = bool(self.in_world())
-            # Existing boss markers; the original top-of-screen boss HP box
-            # provides an additional positive signal for world bosses.
-            boss = bool(self.is_boss()) if in_world else False
-            if in_world and not boss:
-                boss = bool(self.has_health_bar() and self.boss_health_box is not None)
-            stage = getattr(self, '_adaptive_stage', None)
-            timed = isinstance(stage, StageContinuity) and stage.sample(self)
-            if not scope_applies(scope, in_world=in_world, boss=boss, timed=timed):
+        # Explicit endgame/all-combat modes must not silently enter the
+        # native quick-swap loop when party recognition is temporarily stale.
+        required = scope in (SCOPE_ALL, SCOPE_ENDGAME)
+        self.log_info(f'Adaptive combat entry: selected scope={scope}')
+        reloaded = False
+        profile = None
+        reason = 'party HUD not verified'
+        for _ in range(5):
+            if not self._in_combat:
                 return False
-        profile = select_rotation(self)
+            self.next_frame()
+            if self.find_one('revive_confirm_hcenter_vcenter', threshold=.8):
+                raise RotationIncomplete('adaptive entry: revive confirmation visible')
+            visible, index, count = self.in_team()
+            char = self.get_current_char()
+            if not visible:
+                reason = 'party HUD not visible'
+                continue
+            if char is None or index != char.index or count != len(self.chars):
+                reason = f'party/active slot mismatch (HUD slot={index}, size={count})'
+                if not reloaded and count in (2, 3):
+                    self.load_chars()
+                    reloaded = True
+                continue
+            if not self.in_combat():
+                if required and self._in_combat:
+                    raise RotationIncomplete('adaptive entry: combat state not verified; no generic swaps')
+                return False
+            if scope == SCOPE_BOSSES and not required:
+                in_world = bool(self.in_world())
+                boss = bool(self.is_boss()) if in_world else False
+                if in_world and not boss:
+                    boss = bool(self.has_health_bar() and self.boss_health_box is not None)
+                stage = getattr(self, '_adaptive_stage', None)
+                timed = isinstance(stage, StageContinuity) and stage.sample(self)
+                if not scope_applies(scope, in_world=in_world, boss=boss, timed=timed):
+                    self.log_info('Adaptive combat not applicable: ordinary world fight; original Auto Combat.')
+                    return False
+                required = True
+            profile = select_rotation(self)
+            if profile is not None:
+                break
+            reason = 'equipped roster not recognized'
+            if not reloaded:
+                self.load_chars()
+                reloaded = True
         if profile is None:
-            self.log_info('Adaptive combat: roster not recognized; retaining original Auto Combat.')
+            if required:
+                raise RotationIncomplete(f'adaptive entry: {reason} after fresh HUD checks; no generic swaps')
+            self.log_info(f'Adaptive combat not armed: {reason}; boss/instance scope not verified.')
             return False
         session = AdaptiveCombatSession(self, profile, scope)
         self._shared_rotation_session = session
