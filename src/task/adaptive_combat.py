@@ -8,7 +8,7 @@ import time
 
 from src.task.matrix_presets import MATRIX_OFF, resolve_matrix_preset
 from src.task.toa_adaptive_rotation import AdaptiveTeamRotation
-from src.task.toa_character_profiles import plan_party
+from src.task.toa_character_profiles import PHROLOVA_TRIO, plan_party
 from src.task.toa_guided_rotation import (
     CARTETHYIA_PROFILE, GUIDED_ORDERS, guided_order)
 from src.task.toa_manual_defense import ManualDefenseMonitor
@@ -164,6 +164,7 @@ class AdaptiveCombatSession:
             profile.strict_order = True
         self.target = None
         self.source = None
+        self.partial_maestro_handoff = False
         self.monitor = None
         self.dodge_inputs = self.attack_inputs = 0
         self.original_lib = task.use_liberation
@@ -188,6 +189,43 @@ class AdaptiveCombatSession:
     def same_party(self):
         plan = plan_party(self.task.chars)
         return plan is not None and plan.signature == self.signature
+
+    def maestro_control(self, char):
+        return (not self.degraded and isinstance(self.profile, UniversalTeamRotation)
+                and self.same_party() and self.profile.maestro_control(char))
+
+    def adopt_maestro_manual_slot(self, previous, index):
+        # A manual swap while Hecate effects obscure Phrolova's portrait does
+        # not change the equipped team. Preserve known identities only in
+        # this confirmed ongoing trio and only for a fresh, stable HUD slot.
+        task = self.task
+        if (not self.strict_order or not self.maestro_control(previous)
+                or self.stage is None or not self.stage.can_bridge_active_field()
+                or self.source is not None or index not in range(len(self.signature))
+                or index == previous.index):
+            return False
+        for _ in range(2):
+            task.next_frame()
+            visible, active, count = task.in_team()
+            if (not task._in_combat or not visible or active != index
+                    or count != len(self.signature)
+                    or task.find_one('revive_confirm_hcenter_vcenter', threshold=.8)):
+                return False
+            self.stage.sample(task)
+            if self.stage.ended:
+                return False
+        target = next(c for c in task.chars if c.index == index)
+        now = time.time()
+        for c in task.chars:
+            c.is_current_char = c is target
+            c.has_intro = c.has_sub_dps_intro = False
+        previous.last_switch_time = now
+        target.last_switch_in_time = now
+        self.recovering_actor = None
+        self.clear_switch()
+        task.log_info(f'Adaptive combat: manual slot {previous.name} -> {target.name}; '
+                      'preserving verified Phrolova trio and Maestro marker (Intro unverified)')
+        return True
 
     def ready(self, guided_wait=False):
         """Fresh positive party/combat evidence, no forced Tower timer.
@@ -354,8 +392,27 @@ class AdaptiveCombatSession:
         char.current_con = 1
         self.source, self.target = char, target
 
+    def phrolova_maestro_handoff(self, char):
+        if (not self.maestro_control(char) or self.current() is not char
+                or tuple(self.profile.order) != PHROLOVA_TRIO):
+            raise RotationIncomplete('Maestro handoff: actor/phase not verified')
+        target = next(c for c in self.task.chars if c.name == 'Roccia')
+        if target.get_switch_priority(current_char=char, has_intro=False, target_low_con=False) <= 0:
+            raise RotationIncomplete('Maestro handoff: planned recipient locked')
+        # Allow just this one planned partial-Concerto transition. If the
+        # normal switch engine sees full in the meantime it may upgrade to
+        # real Intro, but never force one.
+        self.source, self.target = char, target
+        self.partial_maestro_handoff = True
+        try:
+            self.task.log_info('Adaptive combat: Maestro recovery -> Roccia; full Concerto not confirmed')
+            self.task._generic_switch_next_char(char)
+            self.finish_switch()
+        finally:
+            self.clear_switch()
+
     def choose_target(self, current_char, has_intro):
-        if (not has_intro or current_char is not self.source or self.target is None
+        if ((not has_intro and not self.partial_maestro_handoff) or current_char is not self.source or self.target is None
                 or not self.same_party()):
             raise RotationIncomplete('adaptive combat: full-Concerto transaction not verified')
         return self.target
@@ -365,7 +422,7 @@ class AdaptiveCombatSession:
         if self.stage is not None and self.stage.ended:
             raise RotationIncomplete('adaptive combat: stage timer expired')
         if (not task._in_combat or time.time() - started_at >= self.SWITCH_TIMEOUT
-                or not self.same_party() or not has_intro or current_char is not self.source
+                or not self.same_party() or (not has_intro and not self.partial_maestro_handoff) or current_char is not self.source
                 or switch_to is not self.target
                 or task.find_one('revive_confirm_hcenter_vcenter', threshold=.8)):
             raise RotationIncomplete('adaptive combat: switch ended, timed out or became uncertain')
@@ -386,8 +443,11 @@ class AdaptiveCombatSession:
 
     def finish_switch(self):
         char, target = self.source, self.target
-        if self.task.get_current_char() is not target or not target.has_intro:
-            raise RotationIncomplete('adaptive combat: expected Intro handoff not confirmed')
+        if self.task.get_current_char() is not target or (not target.has_intro and not self.partial_maestro_handoff):
+            raise RotationIncomplete('adaptive combat: expected handoff not confirmed')
+        if not target.has_intro:
+            self.task.log_info(f'Adaptive combat: confirmed {char.name} -> {target.name} planned swap without Intro')
+            return
         if char.name == 'ShoreKeeper':
             char.outrotime = char.last_outro_time
             char.dodge_count = 5
@@ -398,6 +458,7 @@ class AdaptiveCombatSession:
 
     def clear_switch(self):
         self.source = self.target = None
+        self.partial_maestro_handoff = False
 
     def _sampling_active(self):
         task = self.task

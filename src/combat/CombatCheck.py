@@ -182,10 +182,22 @@ class CombatCheck(BaseWWTask):
                 return self.scene.set_in_combat()
             if self.combat_end_condition is not None and self.combat_end_condition():
                 return self.reset_to_false(reason='end condition reached')
-            retarget_timeout = 30 if has_health else self.target_enemy_time_out
+            session = getattr(self, '_shared_rotation_session', None)
+            maestro = (has_health and session is not None
+                       and session.maestro_control(current_char))
+            retarget_timeout = .8 if maestro else (30 if has_health else self.target_enemy_time_out)
             if self.target_enemy(wait=True, time_out=retarget_timeout, check_health=has_health):
                 logger.debug(f'retarget enemy succeeded')
                 return self.scene.set_in_combat()
+            # Hecate may briefly hide the lock marker while the enemy is
+            # still present. Continue short cue checks rather than waiting
+            # up to 30s. Require fresh enemy and visible same-slot evidence.
+            if maestro and session.maestro_control(current_char):
+                visible, index, count = self.in_team()
+                if (visible and index == current_char.index and count == len(session.signature)
+                        and self.check_health_bar()
+                        and not self.find_one('revive_confirm_hcenter_vcenter', threshold=.8)):
+                    return self.scene.set_in_combat()
             if self.should_check_monthly_card() and self.handle_monthly_card():
                 return self.scene.set_in_combat()
             logger.info('target_enemy failed, try recheck break out of combat')

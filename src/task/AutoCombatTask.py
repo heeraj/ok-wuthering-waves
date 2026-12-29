@@ -243,8 +243,12 @@ class AutoCombatTask(BaseCombatTask, TriggerTask):
                     session = self._shared_rotation_session
                     if (stage is not None and stage.can_bridge_active_field() and visible and current is not None
                             and current.index != index and session is not None and session.same_party()):
-                        # A real manual switch invalidates the previous field;
-                        # fresh portrait recognition before any further inputs.
+                        # Phrolova's Maestro effects can corrupt one portrait;
+                        # keep the known trio when a manual slot change is
+                        # verified inside the same ongoing stage.
+                        if session.adopt_maestro_manual_slot(current, index):
+                            continue
+                        # Other manual switches retain existing re-identification.
                         self._finish_shared_rotation()
                         if self.load_chars():
                             first_field = True

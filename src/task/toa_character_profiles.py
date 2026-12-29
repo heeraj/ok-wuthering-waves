@@ -9,6 +9,7 @@ from itertools import permutations
 from math import isfinite
 
 UNIVERSAL_PROFILE = 'Universal character rotation'
+PHROLOVA_TRIO = ('Phrolova', 'Roccia', 'Cantarella')
 HEALER = 'Healer'
 SUB = 'SubDps'
 MAIN = 'MainDps'
@@ -240,5 +241,8 @@ def plan_party(chars):
                 -starter.buff_seconds, tuple(p.slot for p in order))
 
     order = min(permutations(profiles), key=cycle_key)
+    # Preserve the verified directional Outro chain even outside Matrix.
+    if {p.name for p in profiles} == set(PHROLOVA_TRIO):
+        order = tuple(next(p for p in profiles if p.name == name) for name in PHROLOVA_TRIO)
     signature = tuple((p.slot, p.name, p.role) for p in profiles)
     return PartyPlan(tuple(p.name for p in order), profiles, signature)
